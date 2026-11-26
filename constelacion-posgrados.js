@@ -10,6 +10,10 @@
  *                   activo (si|no), notas,
  *                   oferta (opciones de un curso tipo «Seminarios electivos», separadas por «;» o salto de línea),
  *                   descripcion (texto libre que se muestra en el panel de detalles)
+ *   Veces que se cursa (hoja de malla, columnas de programas): «X» = 1; «2» o «X2» = dos veces (dos nodos: copia 1 de 2 y 2 de 2).
+ *   Texto propio por énfasis (hoja de malla, columnas de programas): la celda puede ser «X | nombre propio | descripción propia».
+ *   Con ese énfasis o núcleo elegido, el canvas rotula el curso con el nombre propio y el panel muestra la descripción propia;
+ *   sin énfasis elegido, o si falta uno de los dos textos, se usa el general del curso (columna «descripción»).
  *   programas       programa_id, nombre, nivel (maestria|enfasis|nucleo|doctorado),
  *                   padre_id (la maestría de un énfasis o núcleo), creditos_totales,
  *                   otorga_especializado, titulo_especializado,
@@ -38,9 +42,11 @@
  *     especializado no es un programa aparte: es la marca otorga_especializado.
  *   - Los cursos con alcance «escuela» pertenecen a todas las maestrías sin
  *     necesidad de filas en constitucion (punto blanco al centro). Puede haber
- *     VARIAS opciones por tipo (p. ej. 3 laboratorios): oferta_escuela dice
- *     cuántas cursa cada estudiante (laboratorio 1, transversal 2). Sin fila se
- *     cuentan todas.
+ *     VARIAS opciones por tipo (p. ej. 2 transversales): oferta_escuela dice
+ *     cuántas cursa cada estudiante (icg 1, transversal 2). Sin fila se
+ *     cuentan todas. Solo icg y transversal son de la escuela: el LABORATORIO
+ *     va asociado a una o varias maestrías (rol «laboratorio» en constitucion, o
+ *     X en la hoja de malla) y se cursa el número que pida oferta_escuela.
  *   - El electivo es un rol, no un tipo: si electiva_regla = «todas», el curso
  *     cuenta como electivo en las demás maestrías, salvo donde haya una fila
  *     «excluir», donde ya sea obligatorio, donde su prerrequisito no esté
@@ -74,7 +80,7 @@ const CONFIG = {
 const TABLAS = ['cursos', 'programas', 'constitucion', 'electivas', 'secuencia', 'doctorado', 'oferta_escuela'];
 const COLUMNAS = {
   cursos: ['curso_id', 'nombre', 'creditos', 'tipo', 'area', 'alcance', 'electiva_regla', 'periodo_sugerido', 'activo', 'notas', 'oferta', 'descripcion'],
-  programas: ['programa_id', 'nombre', 'nivel', 'padre_id', 'creditos_totales', 'otorga_especializado', 'titulo_especializado', 'cursos_en_especializado', 'electivas_requeridas', 'color_hex', 'notas'],
+  programas: ['programa_id', 'nombre', 'nivel', 'padre_id', 'creditos_totales', 'otorga_especializado', 'titulo_especializado', 'cursos_en_especializado', 'electivas_requeridas', 'color_hex', 'descripcion', 'notas'],
   constitucion: ['curso_id', 'programa_id', 'rol', 'obligatorio', 'periodo_sugerido', 'notas'],
   electivas: ['curso_id', 'programa_destino_id', 'accion', 'etiqueta_linea', 'notas'],
   secuencia: ['curso_origen_id', 'curso_destino_id', 'tipo', 'notas'],
@@ -159,7 +165,8 @@ function generarEjemplo(P) {
   const NOMBRES_LAB = ['Laboratorio de escritura y edición', 'Laboratorio de imagen y sonido', 'Laboratorio de cuerpo y espacio', 'Laboratorio de archivos y memoria', 'Laboratorio de medios digitales'];
   const NOMBRES_TR = ['Transversal: lenguajes y escrituras', 'Transversal: cuerpo y espacio', 'Transversal: culturas digitales', 'Transversal: gestión y circulación', 'Transversal: ética y mediación'];
   const escuela = [];
-  for (let k = 1; k <= Math.max(1, CONFIG.laboratoriosEjemplo); k++) escuela.push({ id: 'LAB' + k, nombre: NOMBRES_LAB[(k - 1) % NOMBRES_LAB.length], tipo: 'laboratorio' });
+  const nLab = Math.max(1, CONFIG.laboratoriosEjemplo);   // los laboratorios NO son de la escuela: cada uno va asociado a una o varias maestrías
+  for (let k = 1; k <= nLab; k++) T.cursos.push(curso({ curso_id: 'LAB' + k, nombre: NOMBRES_LAB[(k - 1) % NOMBRES_LAB.length], tipo: 'laboratorio', area: 'Laboratorio', electiva_regla: 'ninguna' }));
   escuela.push({ id: 'ICG1', nombre: 'ICG', tipo: 'icg' });
   for (let k = 1; k <= Math.max(2, CONFIG.transversalesEjemplo); k++) escuela.push({ id: 'TR' + k, nombre: NOMBRES_TR[(k - 1) % NOMBRES_TR.length], tipo: 'transversal' });
   escuela.forEach((e) => T.cursos.push(curso({ curso_id: e.id, nombre: e.nombre, tipo: e.tipo, area: 'Escuela', alcance: 'escuela', electiva_regla: 'ninguna' })));
@@ -173,6 +180,7 @@ function generarEjemplo(P) {
     const def = MAESTRIAS_EJEMPLO[m];
     const id = 'M' + (m + 1);
     T.programas.push(prog({ programa_id: id, nombre: def.nombre, nivel: 'maestria', creditos_totales: '36', electivas_requeridas: '1' }));
+    for (let q = 0; q < Math.min(2, nLab); q++) cons('LAB' + (((m + q) % nLab) + 1), id, 'laboratorio');   // cada maestría ofrece dos laboratorios y se cursa uno
     slots[m] = [];
     const rangoEnf = conEnf.indexOf(m);
     const tieneEnf = rangoEnf >= 0 && !def.sinBloques;
@@ -335,6 +343,15 @@ function normalizarTablas(crudas) {
  *   cursos     una fila por curso: nombre, tipo, créditos (opcional), requiere, se cursa junto con,
  *              electivo en todas, y luego una columna por programa (la columna j es la fila j de «programas»).
  *              En cada celda: X = el curso forma parte del programa; E = cuenta ahí como electivo.
+ *              Un número («2», «X2», «X×2») en vez de X = el curso se cursa ese número de veces en el programa: se dibuja como
+ *              N bolitas («Seminario (1 de 2)», «(2 de 2)») y cada una cuenta como un curso. No se repite en la hoja.
+ *              «O» (o «O2») en la columna de un énfasis o bloque único = el curso es general de la maestría (la X en su columna es opcional:
+ *              la O ya lo hace general) pero ahí solo se elige UNO (o 2) de los marcados con O; no aparece dentro del énfasis.
+ *              En los énfasis sin O, todos esos generales se cursan.
+ *              «X O» (o «XO», «X+O», «X y O») en la columna de un énfasis = el curso se ve dos veces solo en ese énfasis, cada marca una vez:
+ *              la X queda DENTRO del énfasis y la O FUERA, como general (se cursa solo en ese énfasis; en los demás no cuenta).
+ *              La columna opcional «veces que se cursa» hace lo mismo para todo el curso (y manda sobre los números de las celdas).
+ *              Con 2 veces y marca en un énfasis o bloque Y en la columna de la maestría: una copia queda dentro del énfasis y la otra en el general.
  *   reglas     columna A = clave, C = valor (créditos y cuántos cursos de escuela cursa cada estudiante)
  * Esta capa traduce la malla a las tablas internas (cursos, programas, constitucion, electivas, secuencia,
  * doctorado, oferta_escuela) que lee construirModelo; los IDs se generan solos. */
@@ -348,9 +365,9 @@ const REGLAS_DEFECTO = {
   electivos_por_maestria: 1, laboratorios_por_estudiante: 1, icg_por_estudiante: 1, transversales_por_estudiante: 2,
 };
 const ENCABEZADOS_MALLA = {
-  programas: ['nombre del programa', 'nivel', 'pertenece a (maestría)', 'título de especialista (si lo da)', 'cursos del especializado (opcional)', 'electivos que pide (opcional)'],
+  programas: ['nombre del programa', 'nivel', 'pertenece a (maestría)', 'título de especialista (si lo da)', 'cursos del especializado (opcional)', 'electivos que pide (opcional)', 'descripción (opcional)'],
   cursos: ['curso', 'tipo', 'créditos (opcional)', 'requiere (prerrequisito)', 'se cursa junto con', 'electivo en todas'],
-  cursosExtra: ['oferta (opciones, separadas por ;)', 'descripción', 'curso padre (opcional)'],
+  cursosExtra: ['oferta (opciones, separadas por ;)', 'descripción', 'curso padre (opcional)', 'veces que se cursa (opcional)'],
   reglas: ['clave', 'qué es', 'valor'],
 };
 const REGLAS_TEXTO = {
@@ -371,6 +388,7 @@ function tablasDesdeMalla(H) {
     if (isFinite(v)) R[k] = v; else avisos.push('reglas: «' + txt(f[1] || f[0]) + '» no es un número.');
   });
   const T = {}; TABLAS.forEach((t) => { T[t] = []; });
+  T.opciones = [];   // «elige N de estos»: cursos generales de la maestría de los que un énfasis o bloque solo pide algunos
   // programas: la posición de la fila decide su columna en «cursos»
   const pid = [], nivelDe = new Map(), maestriaPorNombre = new Map();
   const filasP = (H.programas || []).slice(1, 1 + MAX_PROG);
@@ -401,7 +419,7 @@ function tablasDesdeMalla(H) {
       titulo_especializado: nivel === 'maestria' || nivel === 'doctorado' ? '' : titulo,
       cursos_en_especializado: nivel === 'maestria' || nivel === 'doctorado' ? '' : txt(f[4]),
       electivas_requeridas: nivel === 'maestria' ? (txt(f[5]) !== '' ? txt(f[5]) : String(R.electivos_por_maestria)) : '',
-      color_hex: '', notas: '',
+      color_hex: '', descripcion: txt(f[6]), notas: '',
     });
     if (nivel === 'doctorado' && padre) T.doctorado.push({ doctorado_id: id, maestria_id: padre, creditos_homologables: String(R.creditos_homologables), creditos_propios: String(R.creditos_doctorado - R.creditos_homologables), notas: '' });
   });
@@ -420,10 +438,13 @@ function tablasDesdeMalla(H) {
   const iReq = hallar((x) => x.startsWith('requiere'), 3), iJunto = hallar((x) => x.startsWith('se_cursa'), 4), iElec = hallar((x) => x.startsWith('electivo'), 5);
   const iPadre = hallar((x) => x.startsWith('curso_padre'), COL_PADRE), iDesc = hallar((x) => x.startsWith('descripcion'), COL_DESC);
   const iOferta = hallar((x) => x.startsWith('oferta') && !x.startsWith('oferta_de'), COL_OFERTA);
-  const conocidas = new Set([iNom, iTipo, iCred, iReq, iJunto, iElec, iPadre, iDesc, iOferta]);
+  const iVeces = hallar((x) => x.startsWith('veces'), -1);   // «veces que se cursa»: opcional, en cualquier lugar antes de los programas o al final
+  const conocidas = new Set([iNom, iTipo, iCred, iReq, iJunto, iElec, iPadre, iDesc, iOferta].concat(iVeces >= 0 ? [iVeces] : []));
   let col0 = 0; while (conocidas.has(col0)) col0++;
   if (!col0) col0 = COL_PROG0;
-  const colExtra = new Set([iPadre, iDesc, iOferta]);
+  const colExtra = new Set([iPadre, iDesc, iOferta].concat(iVeces >= 0 ? [iVeces] : []));
+  const dividir = new Set();   // cursos que se cursan 2 veces y tienen marca en énfasis/bloque Y en la maestría: una copia en cada lado
+  const esGeneral = (pid2) => ['maestria', 'doctorado'].includes(nivelDe.get(pid2));
   (H.cursos || []).slice(1).forEach((f) => {
     const nombre = txt(f[iNom]); if (!nombre) return;
     if (esOferta(f[iTipo])) {
@@ -448,22 +469,59 @@ function tablasDesdeMalla(H) {
   filasC.forEach(({ f, id, nombre }) => {
     let tipo = norm(f[iTipo]);
     if (!TIPOS.includes(tipo)) { if (tipo) avisos.push('cursos: «' + nombre + '» tiene un tipo desconocido («' + txt(f[iTipo]) + '»); se trata como disciplinar.'); tipo = 'disciplinar'; }
-    const escuela = ['laboratorio', 'icg', 'transversal'].includes(tipo);
+    const escuela = ['icg', 'transversal'].includes(tipo);   // el laboratorio no es de la escuela: va en las maestrías donde tiene X
     let hayE = false, hayX = false;
     for (let j = 0; j < MAX_PROG; j++) {
       if (colExtra.has(col0 + j)) continue;   // columnas de texto, no de programas
-      const marca = txt(f[col0 + j]).toUpperCase(); if (!marca) continue;
+      // la celda puede traer «X | nombre propio | descripción propia» (los dos últimos son opcionales)
+      const partes = txt(f[col0 + j]).split('|').map(txt);
+      let marca = partes[0].toUpperCase(); if (!marca) continue;
+      // «X O» (también «XO», «X+O», «X y O»): las dos a la vez, cada una cuenta una vez. La X deja una copia DENTRO del énfasis y la O otra
+      // FUERA, como general, que se cursa solo en ese énfasis. Es la forma de que un curso se vea dos veces solo en un énfasis.
+      let generalExtra = false;
+      if (/^(X[\s+,\/&]*(Y[\s+,\/&]*)?[O0]|[O0][\s+,\/&]*(Y[\s+,\/&]*)?X)$/.test(marca)) {
+        if (!['enfasis', 'nucleo'].includes(nivelDe.get(pid[j]))) avisos.push('cursos: «' + nombre + '» tiene «' + partes[0] + '» en una columna que no es de énfasis ni bloque único; se toma solo como X.');
+        else generalExtra = true;
+        marca = 'X';
+      }
+      // O = el curso es de la maestría (va en su columna con X) pero en este énfasis solo se elige UNO de los marcados con O en la columna;
+      // «O2» = se eligen dos. No aparece dentro del énfasis: sigue siendo un curso general.
+      // laboratorio con O en la columna de una maestría: es uno de los laboratorios entre los que esa maestría elige (cuántos lo dice «reglas»)
+      if (tipo === 'laboratorio' && /^[O0]$/.test(marca) && nivelDe.get(pid[j]) === 'maestria') marca = 'X';
+      const mo = marca.match(/^[O0]\s*(\d+)?$/);   // la letra O o el cero (se confunden al teclear): ninguna cuenta como «0 veces»
+      if (mo) {
+        if (escuela) continue;
+        if (!['enfasis', 'nucleo'].includes(nivelDe.get(pid[j]))) { avisos.push('cursos: «' + nombre + '» tiene la marca «' + partes[0] + '» en una columna que no es de énfasis ni bloque único; «O» solo va ahí.'); continue; }
+        T.opciones.push({ curso_id: id, programa_id: pid[j], pide: mo[1] || '1' });
+        continue;
+      }
+      // X = una vez; un número («2», «X2», «X×2», «X x2») = el curso se cursa ese número de veces en el programa
+      let veces = 1;
+      const mv = marca.match(/^(?:X\s*[X×*]?\s*)?(\d+)$/);
+      if (mv) { veces = parseInt(mv[1], 10); marca = 'X'; if (veces < 1) { avisos.push('cursos: «' + nombre + '» tiene la marca «' + partes[0] + '»; las veces deben ser 1 o más.'); continue; } }
+      const nombreProp = partes[1] || '', descProp = partes.slice(2).join(' | ');
       const id2 = pid[j];
       if (!id2) { avisos.push('cursos: «' + nombre + '» tiene una marca en una columna sin programa.'); continue; }
       if (marca === 'X') {
         hayX = true;
         if (escuela) continue;   // los cursos de toda la escuela no se marcan
-        T.constitucion.push({ curso_id: id, programa_id: id2, rol: nivelDe.get(id2) === 'doctorado' ? 'adicional_doctorado' : tipo, obligatorio: 'si', periodo_sugerido: '', notas: '' });
+        T.constitucion.push({ curso_id: id, programa_id: id2, rol: nivelDe.get(id2) === 'doctorado' ? 'adicional_doctorado' : tipo, obligatorio: 'si', periodo_sugerido: '', notas: '', nombre_propio: nombreProp, descripcion_propia: descProp, veces: String(veces), general_extra: generalExtra ? '1' : '' });
       } else if (marca === 'E') {
         hayE = true;
+        if (nombreProp || descProp) avisos.push('cursos: «' + nombre + '» tiene nombre o descripción propia en una celda E; solo se usan con X.');
         if (!escuela) T.electivas.push({ curso_id: id, programa_destino_id: id2, accion: 'incluir', etiqueta_linea: '', notas: '' });
-      } else avisos.push('cursos: «' + nombre + '» tiene la marca «' + marca + '»; solo se usan X y E.');
+      } else avisos.push('cursos: «' + nombre + '» tiene la marca «' + marca + '»; solo se usan X, E, O, «X O» (las dos a la vez) o un número (veces que se cursa).');
     }
+    // columna «veces que se cursa»: manda sobre los números de las celdas
+    const vc = parseInt(txt(f[iVeces]), 10);
+    if (iVeces >= 0 && txt(f[iVeces]) && !(vc >= 1)) avisos.push('cursos: «' + nombre + '» tiene «' + txt(f[iVeces]) + '» en «veces que se cursa»; debe ser un número de 1 o más.');
+    if (vc > 1) {
+      const filasC2 = T.constitucion.filter((r) => r.curso_id === id);
+      filasC2.forEach((r) => { r.veces = String(vc); });
+      // dos veces, con marca en un énfasis/bloque y también en la maestría: una copia queda en el énfasis y la otra en el general
+      if (vc === 2 && filasC2.some((r) => esGeneral(r.programa_id)) && filasC2.some((r) => !esGeneral(r.programa_id))) dividir.add(id);
+    }
+    if (tipo === 'laboratorio' && !hayX) avisos.push('cursos: el laboratorio «' + nombre + '» no tiene X en ninguna maestría; los laboratorios van asociados a una maestría.');
     if (escuela && (hayX || hayE)) avisos.push('cursos: «' + nombre + '» es de toda la escuela; sus marcas se ignoran.');
     T.cursos.push({
       curso_id: id, nombre, creditos: txt(f[iCred]) || String(R.creditos_por_curso), tipo, area: '', alcance: escuela ? 'escuela' : 'programa',
@@ -479,6 +537,54 @@ function tablasDesdeMalla(H) {
         if (!otro) { avisos.push('cursos: «' + nombre + '» menciona el curso «' + n + '», que no existe en la hoja.'); return; }
         T.secuencia.push({ curso_origen_id: otro, curso_destino_id: id, tipo, notas: '' });
       });
+    });
+  });
+  // Un curso que se cursa N veces en algún programa (celda «2») se dibuja como N bolitas: el original más N-1 copias
+  // con las mismas marcas, prerrequisitos, oferta y descripción. Así cada vez es un nodo (se cuenta, se elige y se ve por separado).
+  const maxV = new Map();
+  T.constitucion.forEach((r) => { const v = parseInt(r.veces, 10) || 1; if (v > (maxV.get(r.curso_id) || 1)) maxV.set(r.curso_id, v); });
+  maxV.forEach((N, cid) => {
+    const base = T.cursos.find((c) => c.curso_id === cid); if (!base) return;
+    if (['laboratorio', 'icg', 'transversal'].includes(base.tipo)) {
+      avisos.push('cursos: «' + base.nombre + '» es ' + base.tipo + ' y ahí cuántos se cursan lo dice «reglas»; se ignora el número de veces.');
+      T.constitucion.forEach((r) => { if (r.curso_id === cid) r.veces = '1'; });
+      return;
+    }
+    const n0 = base.nombre, copias = [];
+    // cuántas veces se cursa en cada programa o énfasis (el «de N» del nombre depende de cuál se esté viendo)
+    const porProg = {}; T.constitucion.forEach((r) => { if (r.curso_id === cid) porProg[r.programa_id] = parseInt(r.veces, 10) || 1; });
+    base.nombre = n0 + ' (1)'; base.copia_n = 1; base.copia_total = N; base.copia_de = cid; base.copia_base = n0; base.copia_veces = JSON.stringify(porProg);
+    for (let c2 = 2; c2 <= N; c2++) {
+      const id2 = cid + '_' + c2;
+      copias.push(Object.assign({}, base, { curso_id: id2, nombre: n0 + ' (' + c2 + ')', copia_n: c2, copia_total: N }));
+      T.electivas.filter((r) => r.curso_id === cid).forEach((r) => T.electivas.push(Object.assign({}, r, { curso_id: id2 })));   // la copia sigue siendo electiva donde lo es el curso
+      T.constitucion.filter((r) => r.curso_id === cid && (parseInt(r.veces, 10) || 1) >= c2).forEach((r) => T.constitucion.push(Object.assign({}, r, { curso_id: id2, veces: '1' })));
+      T.secuencia.filter((r) => r.curso_destino_id === cid).forEach((r) => T.secuencia.push(Object.assign({}, r, { curso_destino_id: id2 })));
+    }
+    if (dividir.has(cid)) {   // copia 1 = énfasis o bloque; copia 2 = general (la maestría)
+      const id2 = cid + '_2', esGen = (r) => ['maestria', 'doctorado'].includes(nivelDe.get(r.programa_id));
+      T.constitucion = T.constitucion.filter((r) => !(r.curso_id === cid && esGen(r)) && !(r.curso_id === id2 && !esGen(r)));
+    }
+    T.constitucion.forEach((r) => { if (r.curso_id === cid) r.veces = '1'; });
+    T.cursos.splice(T.cursos.indexOf(base) + 1, 0, ...copias);
+  });
+  // «X O» en un énfasis: la copia 1 (X) queda dentro del énfasis; la copia 2 (O) es un curso general de la maestría que solo
+  // se cursa en ese énfasis (solo_en): se dibuja afuera, sin enlaces de malla del énfasis, y no cuenta en los demás.
+  const conXO = new Map();
+  T.constitucion.forEach((r) => { if (r.general_extra === '1') { if (!conXO.has(r.curso_id)) conXO.set(r.curso_id, []); conXO.get(r.curso_id).push(r); } });
+  conXO.forEach((filas, cid) => {
+    const base = T.cursos.find((c) => c.curso_id === cid); if (!base) return;
+    const n0 = base.copia_base || base.nombre;
+    base.copia_base = n0; base.nombre = n0 + ' (1)'; base.copia_n = 1; base.copia_total = Math.max(2, parseInt(base.copia_total, 10) || 1); base.copia_de = cid;
+    let pos = T.cursos.indexOf(base) + 1;
+    filas.forEach((r) => {
+      const pr = T.programas.find((q) => q.programa_id === r.programa_id), mid = pr && pr.padre_id;
+      if (!mid) return;
+      const id2 = cid + '_O' + r.programa_id;
+      T.cursos.splice(pos++, 0, Object.assign({}, base, { curso_id: id2, nombre: n0 + ' (2)', copia_n: 2 }));
+      T.electivas.filter((q) => q.curso_id === cid).forEach((q) => T.electivas.push(Object.assign({}, q, { curso_id: id2 })));   // la copia general también es electiva donde lo es el curso
+      T.constitucion.push({ curso_id: id2, programa_id: mid, rol: base.tipo, obligatorio: 'si', periodo_sugerido: '', notas: '', nombre_propio: '', descripcion_propia: '', veces: '1', solo_en: r.programa_id });
+      T.secuencia.filter((q) => q.curso_destino_id === cid).forEach((q) => T.secuencia.push(Object.assign({}, q, { curso_destino_id: id2 })));
     });
   });
   T.oferta_escuela.push(
@@ -499,16 +605,16 @@ function mallaDesdeTablas(T) {
   progs.forEach((p) => {
     const esBloque = p.nivel === 'enfasis' || p.nivel === 'nucleo';
     H.programas.push([p.nombre, NIVEL_MALLA_TEXTO[p.nivel] || p.nivel, p.nivel === 'maestria' ? '' : (nomP.get(padreDe(p)) || ''),
-      esBloque && p.otorga_especializado === 'si' ? p.titulo_especializado : '', esBloque ? p.cursos_en_especializado : '', p.nivel === 'maestria' ? p.electivas_requeridas : '']);
+      esBloque && p.otorga_especializado === 'si' ? p.titulo_especializado : '', esBloque ? p.cursos_en_especializado : '', p.nivel === 'maestria' ? p.electivas_requeridas : '', p.descripcion || '']);
   });
   const nomC = new Map(T.cursos.map((c) => [c.curso_id, c.nombre]));
   const lista = (id, tipo) => T.secuencia.filter((r) => r.curso_destino_id === id && r.tipo === tipo).map((r) => nomC.get(r.curso_origen_id)).filter(Boolean).join('; ');
   T.cursos.forEach((c) => {
     const fila = [c.nombre, c.tipo, c.creditos === String(REGLAS_DEFECTO.creditos_por_curso) ? '' : c.creditos, lista(c.curso_id, 'prerrequisito'), lista(c.curso_id, 'correquisito'), c.electiva_regla === 'todas' ? 'sí' : ''];
     const marcas = new Array(progs.length).fill('');
-    T.constitucion.filter((r) => r.curso_id === c.curso_id).forEach((r) => { if (col.has(r.programa_id)) marcas[col.get(r.programa_id)] = 'X'; });
+    T.constitucion.filter((r) => r.curso_id === c.curso_id).forEach((r) => { if (col.has(r.programa_id)) { const x = Number(r.veces) > 1 ? 'X' + Number(r.veces) : 'X'; marcas[col.get(r.programa_id)] = r.nombre_propio || r.descripcion_propia ? [x, r.nombre_propio || '', r.descripcion_propia || ''].join(' | ').replace(/( \| )+$/, '') : x; } });
     T.electivas.filter((r) => r.curso_id === c.curso_id && r.accion !== 'excluir').forEach((r) => { if (col.has(r.programa_destino_id) && !marcas[col.get(r.programa_destino_id)]) marcas[col.get(r.programa_destino_id)] = 'E'; });
-    H.cursos.push(fila.concat(marcas, new Array(MAX_PROG - progs.length).fill(''), [String(c.oferta || '').split(/[;\n]/).map(txt).filter(Boolean).join('; '), c.descripcion || '', '']));
+    H.cursos.push(fila.concat(marcas, new Array(MAX_PROG - progs.length).fill(''), [String(c.oferta || '').split(/[;\n]/).map(txt).filter(Boolean).join('; '), c.descripcion || '', '', '']));
   });
   const oferta = Object.fromEntries(T.oferta_escuela.map((o) => [o.tipo, o.cursos_que_se_cursan]));
   const dr = T.doctorado[0];
@@ -532,7 +638,8 @@ function construirModelo(T) {
   const aviso = (msg, ref) => issues.push({ nivel: 'advertencia', msg, ref: ref || '' });
   const nota = (msg, ref) => issues.push({ nivel: 'nota', msg, ref: ref || '' });
   const fila = (t, i, id) => t + ', fila ' + (i + 2) + (id ? ' (' + id + ')' : '');
-  const POOL = ['laboratorio', 'icg', 'transversal'];
+  const POOL = ['laboratorio', 'icg', 'transversal'];   // tipos con varias opciones (la regla de oferta dice cuántas se cursan)
+  const ESCUELA = ['icg', 'transversal'];             // los que son de toda la escuela; el laboratorio va asociado a una maestría
   const NIVELES = ['maestria', 'enfasis', 'nucleo', 'doctorado', 'otro'];
 
   // ---- hoja cursos
@@ -563,13 +670,15 @@ function construirModelo(T) {
       if (al) aviso('alcance desconocido «' + r.alcance + '». Se trata como «programa».', fila('cursos', i, id));
       al = 'programa';
     }
-    if (al === 'escuela' && !POOL.includes(tipo)) {
-      aviso('«' + (r.nombre || id) + '» tiene alcance «escuela» pero su tipo no es laboratorio, icg ni transversal. Se trata como «programa».', fila('cursos', i, id));
+    if (al === 'escuela' && !ESCUELA.includes(tipo)) {
+      aviso('«' + (r.nombre || id) + '» tiene alcance «escuela» pero su tipo no es icg ni transversal (los laboratorios van asociados a una maestría). Se trata como «programa».', fila('cursos', i, id));
       al = 'programa';
     }
     cursos.set(id, { id, nombre: r.nombre || id, creditos: cred, tipo, area: r.area || '', electivaEn: ee,
       rels: [], progs: [], bloques: [], electivaProgs: new Set(), electivaDest: [], prereq: [], coreq: [], escuela: false,
       alcanceEscuela: al === 'escuela', periodo: r.periodo_sugerido || '',
+      copiaN: parseInt(r.copia_n, 10) || 1, copiaTotal: parseInt(r.copia_total, 10) || 1, copiaDe: r.copia_de || id, copiaBase: r.copia_base || r.nombre || id,
+      copiaVeces: (() => { try { return r.copia_veces ? JSON.parse(r.copia_veces) : {}; } catch (e) { return {}; } })(),   // «2 veces» = dos bolitas: copia 1 de 2 y 2 de 2
       // «oferta»: opciones concretas dentro de un solo curso (no suman cursos ni créditos); «descripcion»: texto libre
       oferta: String(r.oferta || '').split(/[;\n]/).map(txt).filter(Boolean), descripcion: txt(r.descripcion), ofertaDesc: Array.isArray(r.oferta_desc) ? r.oferta_desc : [] });
   });
@@ -592,7 +701,7 @@ function construirModelo(T) {
     const er = parseInt(r.electivas_requeridas, 10);
     const hex = /^#?[0-9a-fA-F]{6}$/.test(txt(r.color_hex)) ? '#' + txt(r.color_hex).replace('#', '') : '';
     programas.set(id, { id, nombre: r.nombre || id, nivel, creditosTotales: ct, maestriaBase: '', color: '#EFEEE8',
-      electivasRequeridas: isFinite(er) && er >= 0 ? er : null, colorHex: hex, homologables: null, propios: null });
+      electivasRequeridas: isFinite(er) && er >= 0 ? er : null, colorHex: hex, descripcion: txt(r.descripcion), homologables: null, propios: null });
   });
   pendientes.forEach(({ id, r, i, nivel }) => {
     const m = programas.get(r.padre_id);
@@ -600,7 +709,7 @@ function construirModelo(T) {
     let ce = parseInt(r.cursos_en_especializado, 10);
     if (!isFinite(ce) || ce < 1) ce = 4;
     bloques.set(id, { id, maestriaId: m.id, nombre: r.nombre || id, esEnfasis: nivel === 'enfasis',
-      otorgaEsp: toBool(r.otorga_especializado, false), tituloEsp: r.titulo_especializado || '', cursosEnEsp: ce, cursos: [], implicito: false });
+      otorgaEsp: toBool(r.otorga_especializado, false), tituloEsp: r.titulo_especializado || '', cursosEnEsp: ce, descripcion: txt(r.descripcion), cursos: [], implicito: false });
   });
   const maestrias = [...programas.values()].filter((p) => p.nivel === 'maestria');
   const doctorados = [...programas.values()].filter((p) => p.nivel === 'doctorado');
@@ -634,12 +743,19 @@ function construirModelo(T) {
     if (vistas.has(clave)) { aviso('Relación repetida.', ref); return; }
     vistas.add(clave);
     if (rol === 'adicional_doctorado' && p.nivel !== 'doctorado') aviso('El rol adicional_doctorado solo aplica a un doctorado.', ref);
-    c.rels.push({ prog: p.id, bloque: b ? b.id : null, rol, obligatorio: toBool(r.obligatorio, true), fila: i, periodo: r.periodo_sugerido || '' });
+    c.rels.push({ prog: p.id, bloque: b ? b.id : null, rol, obligatorio: toBool(r.obligatorio, true), fila: i, periodo: r.periodo_sugerido || '', nombrePropio: txt(r.nombre_propio), descPropia: txt(r.descripcion_propia), soloEn: txt(r.solo_en) });
   });
   // los cursos de toda la escuela pertenecen a todas las maestrías sin filas
   cursos.forEach((c) => {
     if (!c.alcanceEscuela) return;
     maestrias.forEach((m) => c.rels.push({ prog: m.id, bloque: null, rol: c.tipo, obligatorio: true, fila: -1, periodo: '' }));
+  });
+
+  // una O en la columna de un énfasis ya implica que el curso es general de esa maestría (no hace falta la X en la columna de la maestría)
+  (T.opciones || []).forEach((r) => {
+    const c = cursos.get(r.curso_id), b = bloques.get(r.programa_id);
+    if (!c || !b || c.alcanceEscuela || c.rels.some((x) => x.prog === b.maestriaId && x.obligatorio)) return;
+    c.rels.push({ prog: b.maestriaId, bloque: null, rol: c.tipo, obligatorio: true, fila: -1, periodo: '', nombrePropio: '', descPropia: '' });
   });
 
   // implícitos y pertenencias
@@ -659,6 +775,22 @@ function construirModelo(T) {
       }
     });
   });
+  // «elige N de estos»: en un énfasis o bloque, de varios cursos generales de la maestría solo se cursan N (no están dentro del énfasis)
+  cursos.forEach((c) => { c.opciones = []; });
+  (T.opciones || []).forEach((r, i) => {
+    const ref = fila('opciones', i, r.curso_id + ' → ' + r.programa_id);
+    const c = cursos.get(r.curso_id), b = bloques.get(r.programa_id);
+    if (!c || !b) return;
+    if (c.escuela) return;
+    if (b.cursos.includes(c.id)) { aviso('«' + c.nombre + '» está marcado con X y con O en «' + b.nombre + '»: elige una de las dos. Se ignora la O.', ref); return; }
+    c.opciones.push({ bloque: b.id, maestria: b.maestriaId, pide: Math.max(1, parseInt(r.pide, 10) || 1) });
+  });
+  // el grupo de un énfasis: los cursos con O en su columna y cuántos se cursan
+  const grupoOpcion = (bid) => {
+    const mem = []; let pide = 1;
+    cursos.forEach((c) => c.opciones.forEach((o) => { if (o.bloque === bid) { mem.push(c); pide = Math.max(pide, o.pide); } }));
+    return mem.length ? { mem, pide: Math.min(pide, mem.length) } : null;
+  };
   // «bloques reales»: los implícitos (cursos disciplinares sin bloque) no forman un bloque, quedan como cursos dispersos
   cursos.forEach((c) => { c.bloquesReales = c.bloques.filter((id) => { const b = bloques.get(id); return b && !b.implicito; }); });
 
@@ -704,12 +836,12 @@ function construirModelo(T) {
   //   3 = de toda la escuela · 2 = general de la maestría (núcleo, proyectos, sueltos, doctorado)
   //   1 = específico de un énfasis o de un programa especializado
   cursos.forEach((c) => {
-    c.tam = c.escuela ? 3 : (c.bloquesReales.some((id) => { const b = bloques.get(id); return b.esEnfasis || b.otorgaEsp; }) ? 1 : 2);
+    c.tam = c.escuela ? 3 : c.opciones.length ? 2 : (c.bloquesReales.some((id) => { const b = bloques.get(id); return b.esEnfasis || b.otorgaEsp; }) ? 1 : 2);
   });
 
   // ofertas de toda la escuela: varias opciones por tipo, cada estudiante cursa las que pide oferta_escuela
   cursos.forEach((c) => {
-    if (!c.escuela) return;
+    if (!c.escuela && c.tipo !== 'laboratorio') return;
     const r = c.rels.find((x) => x.obligatorio && POOL.includes(x.rol));
     if (!r) return;
     const grupo = [...cursos.values()].filter((o) => o.rels.some((x) => x.prog === r.prog && x.rol === r.rol && x.obligatorio));
@@ -789,6 +921,8 @@ function construirModelo(T) {
     const conCursos = bl.filter((b) => b.cursos.length && !b.implicito);
     const rutas = conCursos.length ? conCursos : (sueltos ? [sueltos] : []);
     bl.filter((b) => !b.cursos.length).forEach((b) => nota('El bloque «' + b.nombre + '» de «' + p.nombre + '» todavía no tiene cursos.', 'programas, ' + b.id));
+    // dentro de un énfasis cada copia de un curso que se cursa varias veces suma sus cursos y sus créditos; solo la selección de la
+    // maestría en general (sin énfasis) cuenta cursos distintos (ver categoriasRuta y totalesRuta)
     bl.filter((b) => b.cursos.length && !b.implicito && b.cursos.length !== 4).forEach((b) =>
       aviso('El bloque «' + b.nombre + '» de «' + p.nombre + '» tiene ' + b.cursos.length + ' cursos disciplinares (se esperan 4).', 'programas, ' + b.id));
     const com = comunes(p.id);
@@ -810,9 +944,17 @@ function construirModelo(T) {
     const grupos = new Map();
     rutas.forEach((b) => {
       // la ruta de una persona: su bloque + los cursos propios de la maestría que no están en ningún bloque
-      const ids = b.cursos.concat(sueltos && b !== sueltos ? sueltos.cursos : []);
-      const cred = Math.round(ids.reduce((sum, id) => sum + cursos.get(id).creditos, 0) + credCom + nElec * CONFIG.creditosPorDefecto);
-      const nn = ids.length + nCom + nElec;
+      // los generales «solo en» un énfasis (la O de «X O») cuentan únicamente en la ruta de ese énfasis
+      const generalesDe = (sueltos && b !== sueltos ? sueltos.cursos : []).filter((id) => { const so = cursos.get(id).rels.find((r) => r.soloEn); return !so || so.soloEn === b.id; });
+      let ids = b.cursos.concat(generalesDe);
+      let credOp = 0, nOp = 0;
+      const go = grupoOpcion(b.id);   // de esos generales, en este énfasis solo se cursan «pide»
+      if (go) {
+        ids = ids.filter((id) => !go.mem.some((c) => c.id === id));
+        nOp = go.pide; credOp = go.pide * (go.mem.reduce((sum, c) => sum + c.creditos, 0) / go.mem.length);
+      }
+      const cred = Math.round(ids.reduce((sum, id) => sum + cursos.get(id).creditos, 0) + credOp + credCom + nElec * CONFIG.creditosPorDefecto);
+      const nn = ids.length + nOp + nCom + nElec;
       const k = cred + '|' + nn;
       if (!grupos.has(k)) grupos.set(k, { cred, nn, bloques: [] });
       grupos.get(k).bloques.push(b.nombre);
@@ -934,6 +1076,7 @@ function simular(M, modo) {
   // ow: 0 = el resorte mueve a los dos; 1 = solo a i; 2 = solo a j
   const poner = (i, j, k, L, ow) => {
     if (i === j) return;
+    if (C[i].copiaTotal > 1 && C[i].copiaDe === C[j].copiaDe) return;   // dos copias del mismo curso no se atraen: cada una va con su grupo
     const key = i < j ? i * n + j : j * n + i;
     const prev = aristas.get(key);
     if (!prev || prev.k < k) aristas.set(key, { i, j, k, L, ow: ow || 0 });
@@ -1062,7 +1205,22 @@ function simular(M, modo) {
 
   const ZOOM_MIN = 0.6, ZOOM_MAX = 6;
   // Radio del punto (px) según la tipología del curso: escuela > general de la maestría > específico de énfasis
-  const TAM_PUNTO = { 3: 10, 2: 8, 1: 3 };
+  const ESCALA_BASE = 1.14;
+  const DESPLAZAR_IZQ_ESCUELA = 0.11;   // en Nuestra escuela se corre más, para que ningún círculo quede detrás del texto
+  const DESPLAZAR_IZQ = 0.05;   // en todas las vistas la constelación se corre un 5 % del ancho hacia la izquierda (en Nuestra escuela, más)
+  const ZOOM_ESCUELA_EXTRA = 1.35;   // «Nuestra escuela» tiene menos sitio (el texto de la derecha): más zoom amontona los círculos
+  const ZOOM_INICIAL_EXTRA = 1.45;   // «Maestrías» parte un 45 % más grande (sube o baja aquí)
+  // «Nuestra escuela»: texto general que sale en el panel de la derecha (cada elemento es un párrafo; se puede editar aquí)
+  const TEXTO_ESCUELA = [
+    'Un recorrido por los programas de posgrado de la Facultad de Artes y Humanidades: sus maestrías, los énfasis y programas especializados que se pueden cursar dentro de cada una, y los cursos que los forman.',
+    'Cada punto es un curso; cada círculo, un programa. Los cursos troncales son los que comparten todas las maestrías.'
+  ];
+  // Con un curso elegido solo se ilumina el curso (y los asociados), sin líneas de electiva, de prerrequisito ni hacia otros cursos; los troncales sí conservan sus líneas al centro de cada maestría
+  const LINEAS_DE_CURSO = false;
+  const MOSTRAR_CONVENCIONES_LINEAS = false;
+  const MOSTRAR_LINEAS_CURSO_A_CURSO = false;
+  const MOSTRAR_PUNTOS_CENTRALES = false;   // el aro con punto en el centro de cada maestría/énfasis no se dibuja (las líneas siguen llegando ahí)
+  const TAM_PUNTO = { 3: 11, 2: 8.8, 1: 3.4 };   // un poco más grandes que el original (10 / 8 / 3)
   const TAM_TEXTO = { 3: 'Toda la escuela', 2: 'General de la maestría', 1: 'Específico de un énfasis o especializado' };
 
   const S = {
@@ -1078,9 +1236,9 @@ function simular(M, modo) {
     estilo: 'brillante', temaPrevio: null, modoUnion: 'estela', filtro: new Set(), nivel: null, convMapa: new Map(),
     lineas: [], sucio: true, fase: null, enlaces: [],
     // capas: qué se ve (maestrias | enfasis | especializados | cursos) y qué conexiones están encendidas
-    capa: 'maestrias', capaBurbuja: 'maestrias', maestriaSel: null, bloqueSel: null, troncalesSel: false, gr: null, bur: new Map(),
+    capa: 'maestrias', capaBurbuja: 'maestrias', trayLibre: false, maestriaSel: null, bloqueSel: null, troncalesSel: false, gr: null, bur: new Map(),
     ab: null, vN: null, vM: null, vB: null, sx0: null, sy0: null, gcx: null, gcy: null,
-    desv: { x: 0, y: 0 }, pivote: null, pivoteUlt: null, pinK: 0, ruta: null, rutaK: 0, ladoEt: new Map(), zonasEt: [], hoverB: null, hoverP: null, focoHalo: null, focoB: null, focoTipo: '', kEscG: 0, progEscG: null, hk: 0, foco: null, focoClave: '', av: null, pfx: null, pfy: null, blendHasta: 0, mostrarCon: false, lineasConstitucion: false,
+    desv: { x: 0, y: 0 }, pivote: null, pivoteUlt: null, pinK: 0, ruta: null, rutaK: 0, elecAtr: new Set(), ladoEt: new Map(), zonasEt: [], hoverB: null, hoverP: null, focoHalo: null, focoB: null, focoTipo: '', kEscG: 0, progEscG: null, hk: 0, foco: null, focoClave: '', av: null, pfx: null, pfy: null, blendHasta: 0, mostrarCon: false, lineasConstitucion: false,
   };
 
   /* ------------------------------ tema ------------------------------------ */
@@ -1156,7 +1314,8 @@ function simular(M, modo) {
     S.vN = new Float32Array(n); S.vM = new Float32Array(n); S.vB = new Float32Array(n);
     S.ab = new Float32Array(n);   // 0 = el curso va compacto con su grupo (dentro del halo), 1 = suelto, con su nombre
     S.av = new Float32Array(n).fill(1); S.pfx = new Float32Array(n); S.pfy = new Float32Array(n); S.pfOk = false;   // av: ¿se ve el punto? (en «programas especializados» solo los que aplican)
-    S.capa = 'maestrias'; S.capaBurbuja = 'maestrias'; S.maestriaSel = null; S.bloqueSel = null; S.troncalesSel = false; S.gr = null; S.bur = new Map(); S.ladoEt = new Map();
+    S.capa = 'escuela'; S.capaBurbuja = 'maestrias'; S.maestriaSel = null;   // la aplicación siempre empieza en «Nuestra escuela»
+     S.bloqueSel = null; S.troncalesSel = false; S.gr = null; S.bur = new Map(); S.ladoEt = new Map();
     S.filtro = new Set(); S.nivel = new Int8Array(n);
     S.atr = new Float32Array(n); S.atrT = new Float32Array(n); S.hubRecuerdo = []; S.hubMiembros = []; S.hubClave = null; S.programaEscuela = null; S.autoZoomAt = 0; S.autoZoomIdx = [];
     aplicarFiltroBase(); S.gM.set(S.tM); S.gB.set(S.tB); S.gN.set(S.tN);
@@ -1178,15 +1337,16 @@ function simular(M, modo) {
   // Conexiones siempre visibles: malla dentro de cada bloque y cadenas de prerrequisitos
   function construirEnlaces(M) {
     const res = [], vistos = new Set();
-    const poner = (a, b, tipo, prog) => {
+    const poner = (a, b, tipo, prog, bloque) => {
       if (a == null || b == null || a === b) return;
+      if (M.cursos[a].copiaTotal > 1 && M.cursos[a].copiaDe === M.cursos[b].copiaDe) return;   // ninguna unión entre copias del mismo curso
       const k = (a < b ? a + '|' + b : b + '|' + a) + tipo;
       if (vistos.has(k)) return; vistos.add(k);
-      res.push({ a, b, tipo, prog });
+      res.push({ a, b, tipo, prog, bloque });
     };
     M.bloques.forEach((b) => {
       const mem = b.cursos.map((id) => M.porId.get(id));
-      for (let i = 0; i < mem.length; i++) for (let j = i + 1; j < mem.length; j++) poner(mem[i], mem[j], 'bloque', b.maestriaId);
+      for (let i = 0; i < mem.length; i++) for (let j = i + 1; j < mem.length; j++) poner(mem[i], mem[j], 'bloque', b.maestriaId, b.id);
     });
     M.cursos.forEach((c, i) => c.prereq.forEach((q) => poner(M.porId.get(q), i, 'cadena', c.progs[0])));
     M.cursos.forEach((c, i) => c.coreq.forEach((q) => { const j = M.porId.get(q); if (j > i) poner(i, j, 'correq', c.progs[0]); }));
@@ -1228,7 +1388,7 @@ function simular(M, modo) {
 
     // 1) ¿Qué quieres ver? Niveles exclusivos; solo aparecen los que aplican a estos datos
     const reales = M.bloques.filter((b) => !b.implicito && b.cursos.length);
-    const niveles = [['maestrias', 'Maestrías']];
+    const niveles = [['escuela', 'Nuestra escuela'], ['maestrias', 'Maestrías']];
     // los énfasis ya no son un nivel aparte: se entra a ellos desde su maestría (ver seleccionarMaestria)
     if (reales.some((b) => b.otorgaEsp)) niveles.push(['especializados', 'Programas especializados']);
     niveles.push(['cursos', 'Cursos']);
@@ -1239,29 +1399,48 @@ function simular(M, modo) {
       barra.appendChild(b);
     });
 
+    if (S.capa === 'escuela') { medirBarra(); return; }   // «Nuestra escuela» no tiene leyenda a la izquierda: sin interacción
     // 3) Leyenda jerárquica: solo lo que está encendido en este nivel (maestría y, sangrados, sus énfasis)
     const s3 = el('div', 'seccion-capas leyenda-j');
     const lista = el('ul', 'lista-leyenda');
     const propios = (id) => M.cursos.filter((c) => !c.escuela && c.progs.includes(id)).length;
     // todo plegado salvo la maestría elegida: solo ella muestra sus énfasis o programas; las demás quedan con su nombre
     const mostrarHijos = (p) => S.maestriaSel === p.id;
+    if (S.capa === 'especializados') {
+      // Programas especializados: lista plana con todos los programas (sin agruparlos por maestría), cada uno con el color de su maestría
+      const orden = new Map(M.maestrias.map((m, k) => [m.id, k]));
+      reales.filter((bl) => bl.otorgaEsp).sort((x, y) => (orden.get(x.maestriaId) ?? 99) - (orden.get(y.maestriaId) ?? 99)).forEach((bl) => {
+        const pm = M.programaPorId.get(bl.maestriaId), col = colorNodo(pm ? pm.color : '#8A8A8A'), li = el('li');
+        const cual = S.bloqueSel === bl.id;
+        const b = boton('b:' + bl.id, bl.esEnfasis ? 'Programa especializado en ' + bl.nombre : (bl.tituloEsp || bl.nombre), 'item-ley' + (S.bloqueSel && !cual ? ' tenue' : ''));
+        b.setAttribute('aria-pressed', cual ? 'true' : 'false'); b.style.setProperty('--c', col);
+        b.title = cual ? 'Quitar la selección' : 'Ver solo este programa';
+        const pt = el('span', 'punto'); pt.style.background = col; b.insertBefore(pt, b.firstChild);
+        b.addEventListener('click', () => seleccionarBloque(bl.id));
+        li.appendChild(b); lista.appendChild(li);
+        S.convMapa.set('b:' + bl.id, { texto: bl.nombre, color: col });
+      });
+    } else
     M.maestrias.concat(M.doctorados).forEach((p) => {
       const li = el('li');
       const b = boton('p:' + p.id, p.nombre, 'item-ley' + ((S.maestriaSel && S.maestriaSel !== p.id) || S.troncalesSel ? ' tenue' : ''));
-      b.setAttribute('aria-pressed', S.maestriaSel === p.id && !S.bloqueSel ? 'true' : 'false'); b.style.setProperty('--c', colorNodo(p.color));
+      b.setAttribute('aria-pressed', S.maestriaSel === p.id && !S.bloqueSel && !S.trayLibre ? 'true' : 'false'); b.style.setProperty('--c', colorNodo(p.color));
       b.title = S.maestriaSel === p.id ? 'Quitar la selección' : 'Abrir esta maestría';
       const pt = el('span', 'punto'); pt.style.background = colorNodo(p.color); b.insertBefore(pt, b.firstChild);
       b.addEventListener('click', () => seleccionarMaestria(p.id));
       li.appendChild(b);
       S.convMapa.set('p:' + p.id, { texto: p.nombre, color: colorNodo(p.color) });
       if (mostrarHijos(p)) {
-        const hijos = reales.filter((bl) => bl.maestriaId === p.id && (S.capa !== 'especializados' || bl.otorgaEsp));
+        const hijos = reales.filter((bl) => bl.maestriaId === p.id && bl.esEnfasis && (S.capa !== 'especializados' || bl.otorgaEsp));   // solo énfasis: una maestría sin énfasis no se subdivide en el menú, aunque tenga un programa especializado
         if (hijos.length) {
           const ul = el('ul', 'sub-leyenda');
           hijos.forEach((bl) => {
             const h = el('li', 'hijo-li');
             const cual = S.bloqueSel ? (S.bloqueSel === bl.id) : null;
-            const bb = boton('b:' + bl.id, S.capa === 'especializados' ? 'Programa especializado en ' + bl.nombre : (bl.esEnfasis ? 'Énfasis en ' : '') + bl.nombre, 'item-ley hijo' + (S.maestriaSel && S.maestriaSel !== p.id ? ' tenue' : (cual === false ? ' tenue' : '')));
+            const esp = S.capa === 'especializados';
+            // el nombre completo del elegido va en el panel de la derecha (ver nombreCompletoBloque), no aquí
+            const textoBl = esp ? 'Programa especializado en ' + bl.nombre : (bl.esEnfasis ? 'Con énfasis en ' : '') + bl.nombre;
+            const bb = boton('b:' + bl.id, textoBl, 'item-ley hijo' + (S.maestriaSel && S.maestriaSel !== p.id ? ' tenue' : (cual === false ? ' tenue' : '')));
             bb.setAttribute('aria-pressed', cual ? 'true' : 'false'); bb.style.setProperty('--c', colorNodo(p.color));
             bb.title = cual ? 'Quitar la selección' : 'Ver solo este programa';
             const q = el('span', 'punto chico'); q.style.background = colorNodo(p.color); bb.insertBefore(q, bb.firstChild);
@@ -1269,6 +1448,15 @@ function simular(M, modo) {
             h.appendChild(bb);
             ul.appendChild(h);
           });
+          if (S.capa !== 'especializados') {   // al final de los énfasis: la versión sin énfasis
+            const h = el('li', 'hijo-li'), libre = S.trayLibre;
+            const bb = boton('tl:' + p.id, 'Con trayectoria libre', 'item-ley hijo' + (S.bloqueSel ? ' tenue' : ''));
+            bb.setAttribute('aria-pressed', libre ? 'true' : 'false'); bb.style.setProperty('--c', colorNodo(p.color));
+            bb.title = 'Sin énfasis: 12 cursos de la maestría al azar';
+            const q = el('span', 'punto chico'); q.style.background = colorNodo(p.color); bb.insertBefore(q, bb.firstChild);
+            bb.addEventListener('click', () => seleccionarTrayectoriaLibre(p.id));
+            h.appendChild(bb); ul.appendChild(h);
+          }
           li.appendChild(ul);
         }
       }
@@ -1277,24 +1465,24 @@ function simular(M, modo) {
     const nEsc = M.cursos.filter((c) => c.escuela).length;
     if (nEsc && S.capa !== 'especializados') {
       const li = el('li');
-      const f = boton('e', 'Cursos obligatorios', 'item-ley' + (S.bloqueSel ? ' tenue' : ''));
-      f.setAttribute('aria-pressed', S.troncalesSel ? 'true' : 'false'); f.style.setProperty('--c', colorEscuela()); f.title = S.troncalesSel ? 'Quitar la selección' : 'Ver solo los cursos obligatorios';
+      const f = boton('e', 'Cursos troncales', 'item-ley' + (S.bloqueSel ? ' tenue' : ''));
+      f.setAttribute('aria-pressed', S.troncalesSel ? 'true' : 'false'); f.style.setProperty('--c', colorEscuela()); f.title = S.troncalesSel ? 'Quitar la selección' : 'Ver solo los cursos troncales';
       const pt = el('span', 'punto'); pt.style.background = colorEscuela(); f.insertBefore(pt, f.firstChild);
       f.addEventListener('click', seleccionarTroncales);
       li.appendChild(f); lista.appendChild(li);
     }
     s3.appendChild(lista);
     // guía de las líneas que están encendidas
-    const act = [['secuencia', 'Primero uno, luego el otro (flecha)'], ['correq', 'Se cursan juntos'], 
+    const act = [['secuencia', 'Primero uno, luego el otro'], ['correq', 'Se cursan juntos'], 
 S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']].filter(Boolean);
-    if (S.mostrarCon && act.length) {
+    if (MOSTRAR_CONVENCIONES_LINEAS && S.mostrarCon && act.length) {   // la guía de líneas (primero uno, luego el otro / se cursan juntos / doctorado) ya no se muestra
       const NS = 'http://www.w3.org/2000/svg';
       const muestra = (tipo) => {
         const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('width', '38'); svg.setAttribute('height', '12'); svg.setAttribute('viewBox', '0 0 38 12'); svg.setAttribute('aria-hidden', 'true');
         const linea = (y, dash, ancho) => { const l = document.createElementNS(NS, 'line'); l.setAttribute('x1', '1'); l.setAttribute('x2', '37'); l.setAttribute('y1', y); l.setAttribute('y2', y); l.setAttribute('stroke', 'currentColor'); l.setAttribute('stroke-width', ancho || 1.6); l.setAttribute('stroke-linecap', 'round'); if (dash) l.setAttribute('stroke-dasharray', dash); svg.appendChild(l); };
         if (tipo === 'constitucion') linea(6);
         else if (tipo === 'electiva') linea(6, '1.5 4');
-        else if (tipo === 'secuencia') { linea(6); const f = document.createElementNS(NS, 'polygon'); f.setAttribute('points', '37,6 29,2.5 29,9.5'); f.setAttribute('fill', 'currentColor'); svg.appendChild(f); }
+        else if (tipo === 'secuencia') linea(6);
         else if (tipo === 'correq') { linea(3.5, null, 1.2); linea(8.5, null, 1.2); }
         else linea(6, '7 4');
         return svg;
@@ -1308,11 +1496,16 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     if (foco) { const nuevo = document.querySelector('#colIzq [data-k="' + foco + '"], #barraNiveles [data-k="' + foco + '"]'); if (nuevo) nuevo.focus({ preventScroll: true }); }
   }
   // Cambiar de nivel: las burbujas se dividen (o se recogen) con la misma animación en los dos sentidos
-  function fijarCapa(c) {
+  // zoom y desplazamiento en cero, de golpe
+  function vistaACero() { S.zoom = S.zoomT = 1; S.panX = S.panXT = 0; S.panY = S.panYT = 0; S.sucio = true; }
+  function fijarCapa(c, conservar) {
     S.volverCapa = null;
+    if (c === 'maestrias' || c === 'especializados' || c === 'escuela') vistaACero();   // volver a Maestrías o Programas especializados siempre parte del zoom inicial
     if (S.capa === c) return;
+    // al cambiar de vista se suelta lo que estuviera elegido (maestría, énfasis, troncales, curso)
+    if (!conservar) { S.maestriaSel = null; S.bloqueSel = null; S.troncalesSel = false; S.trayLibre = false; S.filtro.clear(); S.ruta = null; S.rutaAviso = ''; }
     S.capa = c;
-    if (c !== 'cursos') { S.capaBurbuja = c; S.gr = null; }
+    if (c !== 'cursos') { S.capaBurbuja = c === 'escuela' ? 'maestrias' : c; S.gr = null; }
     S.blendHasta = performance.now() + 1300;
     S.sel = null;
     aplicarFiltro();
@@ -1320,34 +1513,45 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   // Elegir una maestría (desde una burbuja o la leyenda): las demás se apagan y la elegida se abre
   function seleccionarMaestria(id) {
     const ya = S.maestriaSel === id && !S.bloqueSel;
-    S.maestriaSel = ya ? null : id; S.bloqueSel = null; S.troncalesSel = false; S.ruta = null; S.rutaAviso = '';
+    S.maestriaSel = ya ? null : id; S.bloqueSel = null; S.troncalesSel = false; S.ruta = null; S.rutaAviso = ''; S.trayLibre = false;
     S.filtro.clear(); if (S.maestriaSel) S.filtro.add('p:' + id);
     S.sel = null;
     // desde «Maestrías», elegir una maestría la divide en sus énfasis y pasa a ese nivel; «Volver» regresa a Maestrías
-    if (S.maestriaSel && S.capa === 'maestrias') {
+    if (false && S.maestriaSel && quieta()) {   // ya no: la maestría solo se ilumina, sin dividirla ni hacer zoom
       S.capa = 'enfasis'; S.capaBurbuja = 'enfasis'; S.gr = null; S.volverCapa = 'maestrias'; S.blendHasta = performance.now() + 1300;
     }
+    aplicarFiltro();
+  }
+  // «Con trayectoria libre»: la maestría sin énfasis; se iluminan 12 cursos al azar (con al menos uno de cada énfasis). Tocarla otra vez vuelve a la maestría.
+  function seleccionarTrayectoriaLibre(mid) {
+    const ya = S.trayLibre && S.maestriaSel === mid;
+    S.trayLibre = !ya; S.maestriaSel = mid; S.bloqueSel = null; S.troncalesSel = false; S.ruta = null; S.rutaAviso = '';
+    S.filtro.clear(); S.filtro.add('p:' + mid);
+    S.sel = null;
     aplicarFiltro();
   }
   // Elegir un énfasis o programa especializado: solo se abre ese; el resto de su maestría se apaga
   function seleccionarBloque(bid) {
     const b = S.modelo.bloquePorId.get(bid); if (!b) return;
     const ya = S.bloqueSel === bid;
-    S.bloqueSel = ya ? null : bid; S.maestriaSel = b.maestriaId; S.troncalesSel = false;
-    S.filtro.clear(); S.filtro.add(ya ? 'p:' + b.maestriaId : 'b:' + bid);
+    S.bloqueSel = ya ? null : bid; S.maestriaSel = b.maestriaId; S.troncalesSel = false; S.trayLibre = false;
+    S.filtro.clear();
+    // en Programas especializados no hay una maestría «elegida»: al soltar el programa se vuelve a la vista con todos
+    if (ya && S.capa === 'especializados') S.maestriaSel = null;
+    else S.filtro.add(ya ? 'p:' + b.maestriaId : 'b:' + bid);
     S.sel = null;
     aplicarFiltro();
   }
   // Cursos troncales (los de toda la escuela): se eligen como una maestría; solo ellos quedan abiertos
   function seleccionarTroncales() {
     const ya = S.troncalesSel;
-    S.troncalesSel = !ya; S.maestriaSel = null; S.bloqueSel = null;
+    S.troncalesSel = !ya; S.maestriaSel = null; S.bloqueSel = null; S.trayLibre = false;
     S.filtro.clear(); if (S.troncalesSel) S.filtro.add('e');
     S.sel = null;
     aplicarFiltro();
   }
   function volverATodas() {
-    S.maestriaSel = null; S.bloqueSel = null; S.troncalesSel = false; S.filtro.clear(); S.sel = null;
+    S.maestriaSel = null; S.bloqueSel = null; S.troncalesSel = false; S.trayLibre = false; S.filtro.clear(); S.sel = null;
     if (S.volverCapa) { S.capa = S.volverCapa; S.capaBurbuja = S.volverCapa; S.gr = null; S.volverCapa = null; S.blendHasta = performance.now() + 1300; }
     aplicarFiltro();
   }
@@ -1383,10 +1587,13 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     const n = S.modelo.cursos.length, f = S.filtro.size > 0;
     for (let j = 0; j < n; j++) {
       const v = S.nivel[j];
+      // con una combinación a la vista (énfasis o trayectoria libre) en Cursos el resplandor de lo elegido es más suave
+      const suave = S.capa === 'cursos' ? (S.ruta ? 0.15 : S.maestriaSel ? 0.3 : 1) : 1;   // en Cursos lo elegido brilla suave; una maestría sola, todavía más tenue
       // sin filtro ni selección todo está apagado (sin brillo de clusters); se enciende lo que se toca
-      S.tM[j] = !f ? 0 : v === 2 ? 1.1 : v === 1 ? 0.5 : 0.04;
-      S.tB[j] = !f ? 0 : v === 2 ? 1.6 : v === 1 ? 0.4 : 0.05;
-      S.tN[j] = !f ? 0.5 : v === 2 ? 1 : v === 1 ? 0.75 : 0.1;
+      const fondo = (S.capa === 'maestrias' || S.capa === 'especializados') && v === 0;   // en Maestrías y Programas especializados lo no elegido queda como cuando se apaga por hover (no casi invisible)
+      S.tM[j] = !f || fondo ? 0.3 : v === 2 ? 1.1 * suave * (S.capa === 'maestrias' ? 0.4 : 1) : v === 1 ? 0.5 : 0.04;   // sin selección todo brilla más (antes 0 / 0.5); lo elegido sigue destacando
+      S.tB[j] = !f || fondo ? 0.3 : v === 2 ? 1.6 * suave * (S.capa === 'maestrias' ? 0.4 : 1) : v === 1 ? 0.4 : 0.05;
+      S.tN[j] = !f || fondo ? 0.88 : v === 2 ? (S.capa === 'cursos' && !S.ruta && S.maestriaSel ? 0.7 : 1) : v === 1 ? 0.75 : (S.capa === 'cursos' ? 0.2 : 0.1);
     }
     S.lineas = [];
   }
@@ -1395,34 +1602,45 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   // maestría y se acercan a ella para dar a entender que van juntos. Después se hace zoom automático sobre el grupo.
   function configurarConstitucion() {
     const M = S.modelo;
-    S.atrT.fill(0); S.hubMiembros = []; S.hubClave = null; S.autoZoomIdx = []; S.autoZoomAt = 0; S.autoZoomAt2 = 0; S.centroPropios = null;   // programaEscuela se suelta en ciclo(), cuando la escuela ya volvió
+    S.elecAtr = new Set(); S.atrT.fill(0); S.hubMiembros = []; S.hubClave = null; S.autoZoomIdx = []; S.autoZoomAt = 0; S.autoZoomAt2 = 0; S.centroPropios = null;   // programaEscuela se suelta en ciclo(), cuando la escuela ya volvió
     if (S.filtro.size !== 1) { return; }
+    const enMaestrias = quieta();   // en Maestrías solo se acercan los troncales y el electivo: sin centrar ni zoom
     const k = [...S.filtro][0], id = k.slice(2);
     const propios = [], escuelas = [];
     if (k[0] === 'p') {
-      if (S.capa !== 'cursos') {   // en los niveles de grupos la maestría se divide en énfasis, sin atraer ni acercar; solo el centro pasa a ella
+      const conRuta = (S.capa !== 'cursos' || (S.ruta && S.ruta.sin)) && S.ruta && S.ruta.set.size;   // en la capa de énfasis los 12 cursos de la combinación se unen al centro de la maestría
+      if (S.capa === 'enfasis' && !conRuta) {   // en los niveles de grupos la maestría se divide en énfasis, sin atraer ni acercar; solo el centro pasa a ella
         const mem = []; M.cursos.forEach((c, i) => { if (!c.escuela && c.progs.includes(id)) mem.push(i); });
         if (mem.length) { S.centrarIdx = mem; S.autoZoomAt = performance.now() + 450; }
         return;
       }
       const pr = M.programaPorId.get(id); if (!pr) return;
-      M.cursos.forEach((c, i) => {
+      if (conRuta) S.ruta.set.forEach((i) => (M.cursos[i].escuela ? escuelas : propios).push(i));
+      else M.cursos.forEach((c, i) => {
         if (c.escuela) { if (pr.nivel === 'maestria' || pr.nivel === 'doctorado') escuelas.push(i); }
         else if (c.progs.includes(id)) propios.push(i);
       });
       if (pr.nivel === 'maestria' || pr.nivel === 'doctorado') S.programaEscuela = id;
     } else if (k[0] === 'b') {
       const b = M.bloquePorId.get(id); if (!b) return;
-      b.cursos.forEach((cid) => { const i = M.porId.get(cid); if (i != null) propios.push(i); });
+      if (S.ruta && S.ruta.set.size) S.ruta.set.forEach((i) => propios.push(i));   // los troncales y los del énfasis: los 12 se unen al centro
+      else b.cursos.forEach((cid) => { const i = M.porId.get(cid); if (i != null) propios.push(i); });
     } else if (k === 'e') {
       const esc = []; M.cursos.forEach((c, i) => { if (c.escuela) esc.push(i); });
-      if (esc.length) { S.autoZoomIdx = esc; S.autoZoomAt = performance.now() + 450; }
+      if (esc.length && !enMaestrias) { S.autoZoomIdx = esc; S.autoZoomAt = performance.now() + 450; }
       return;
     } else return;
+    if (S.ruta && S.ruta.set.size && (k[0] === 'p' || k[0] === 'b')) {
+      // el electivo y los troncales de la combinación se acercan juntos, como un grupo aparte al lado de la maestría
+      const ele = electivosRuta(); S.elecAtr = ele; if (ele.size) S.elecUlt = ele;
+      for (let q = propios.length - 1; q >= 0; q--) if (ele.has(propios[q]) || S.modelo.cursos[propios[q]].escuela) escuelas.push(propios.splice(q, 1)[0]);
+      ele.forEach((i) => { if (!escuelas.includes(i)) escuelas.push(i); });
+    }
     if (!propios.length) return;
     S.hubClave = k; S.hubMiembros = propios; S.hubRecuerdo = propios; S.centroPropios = k[0] === 'p' ? propios : null;
-    propios.forEach((i) => { S.atrT[i] = 0.3; });
-    escuelas.forEach((i) => { S.atrT[i] = 1; });   // los troncales de toda la escuela se acercan a la maestría elegida
+    if (!enMaestrias && S.ruta) propios.forEach((i) => { S.atrT[i] = 0.3; });   // sin combinación (maestría sola) solo se acercan los troncales
+    escuelas.forEach((i) => { S.atrT[i] = 1; });   // los troncales de toda la escuela (y el electivo) se acercan a la maestría elegida; al soltar la selección regresan
+    if (enMaestrias) { S.centroPropios = null; return; }
     S.autoZoomIdx = propios.concat(escuelas);
     S.autoZoomAt = performance.now() + 450;
     S.autoZoomAt2 = performance.now() + 2000;   // los troncales tardan en llegar a su lado: se vuelve a centrar cuando ya están
@@ -1433,7 +1651,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     actualizarPivote();
     pintarLeyenda();
     configurarConstitucion();
-    if (!S.filtro.size) { S.kZoom = 0.04; S.zoomT = 1; S.panXT = 0; S.panYT = 0; }   // al apagar, la vista vuelve completa
+    if (!S.filtro.size) vistaACero();   // al apagar, la vista vuelve completa (de golpe, sin animar)
     seleccionar(S.sel);
   }
   // Ajusta zoom y desplazamiento para que el grupo encendido llene la vista (sin quedar tapado por las convenciones)
@@ -1480,6 +1698,22 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   function parrafo(etiqueta, valor) {
     const p = el('p'); p.appendChild(el('span', 'et', etiqueta + ' ')); p.appendChild(document.createTextNode(valor)); return p;
   }
+  // descripción libre: las líneas que empiezan con -, •, * o «1.» se muestran como lista
+  function pintarDescripcion(t, texto) {
+    if (!texto) return;
+    let ul = null;
+    texto.split(/\r?\n/).map(txt).filter(Boolean).forEach((linea) => {
+      const m = linea.match(/^(?:[-•*–·]|\d+[.)])\s+(.+)$/);
+      if (m) { if (!ul) { ul = el('ul', 'oferta'); t.appendChild(ul); } ul.appendChild(el('li', '', m[1])); }
+      else { ul = null; t.appendChild(el('p', 'descripcion', linea)); }
+    });
+  }
+  // subtítulo del panel de una maestría o énfasis: los cursos y créditos de la combinación a la vista (o los esperados de la maestría)
+  function subtituloCombinacion(t, pm) {
+    let n = (pm.ruta && pm.ruta.esperadoN) || 12, cred = (pm.ruta && pm.ruta.esperadoC) || 36;
+    if (S.ruta && S.ruta.set.size) { const t = totalesRuta(S.ruta.set); n = t.n; cred = t.cred; }
+    t.appendChild(el('p', 'rol', n + (n === 1 ? ' curso' : ' cursos') + ' · ' + cred + (cred === 1 ? ' crédito' : ' créditos')));
+  }
   function pintarTextoInicial() {
     const M = S.modelo, t = $('texto'); t.textContent = '';
     if (!M.cursos.length) { t.appendChild(el('p', '', 'Sin cursos que mostrar.')); return; }
@@ -1488,30 +1722,64 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     const enf = bloquesConCursos.filter((b) => b.esEnfasis).length;
     if (S.w <= 760) $('detalle').open = false;   // en pantallas chicas el detalle solo se abre con un curso
     const pm = S.maestriaSel && M.programaPorId.get(S.maestriaSel), bs = S.bloqueSel && M.bloquePorId.get(S.bloqueSel);
-    $('resumenDetalle').textContent = bs ? bs.nombre : pm ? pm.nombre : 'Detalle';
-    $('panel').hidden = !(bs || pm || S.troncalesSel);   // sin selección no hay nada que mostrar aquí
+    $('resumenDetalle').textContent = bs ? nombreCompletoBloque(bs, pm) : pm ? pm.nombre : 'Detalle';
+    $('panel').hidden = !(bs || pm || S.troncalesSel || S.capa === 'escuela');   // sin selección no hay nada que mostrar aquí
+    if (S.capa === 'escuela') {
+      const progs = M.maestrias.length, doc = M.doctorados.length;
+      $('resumenDetalle').textContent = 'Nuestra escuela';
+      t.appendChild(el('h2', '', 'Nuestra escuela'));
+      t.appendChild(el('p', 'rol', 'Escuela de posgrados · Facultad de Artes y Humanidades'));
+      TEXTO_ESCUELA.forEach((x) => t.appendChild(el('p', '', x)));
+      const dato = (n, txt1, txtN) => el('li', '', n + ' ' + (n === 1 ? txt1 : txtN));
+      const ul = el('ul', 'oferta');
+      ul.appendChild(dato(progs, 'maestría', 'maestrías'));
+      if (enf) ul.appendChild(dato(enf, 'énfasis', 'énfasis'));
+      if (esp) ul.appendChild(dato(esp, 'programa especializado', 'programas especializados'));
+      if (doc) ul.appendChild(dato(doc, 'doctorado', 'doctorados'));
+      ul.appendChild(dato(M.cursos.length, 'curso', 'cursos'));
+      t.appendChild(ul);
+      return;
+    }
     if (S.troncalesSel) {
       const nE = M.cursos.filter((c) => c.escuela).length;
-      $('resumenDetalle').textContent = 'Cursos obligatorios';
-      t.appendChild(el('h2', '', 'Cursos obligatorios'));
-      t.appendChild(el('p', '', nE + ' cursos que van con todas las maestrías: laboratorios, ICG y transversales. Cada estudiante cursa los que pide la ruta.'));
+      $('resumenDetalle').textContent = 'Cursos troncales';
+      t.appendChild(el('h2', '', 'Cursos troncales'));
+      t.appendChild(el('p', '', nE + ' cursos que van con todas las maestrías: ICG y transversales. Cada estudiante cursa los que pide la ruta.'));
       t.appendChild(el('p', 'nota', 'Toca un curso para ver sus detalles, o «Volver a todas las maestrías» para ver todo otra vez.'));
       return;
     }
-    if (bs) {
-      t.appendChild(el('h2', '', bs.nombre));
-      t.appendChild(el('p', '', 'Parte de ' + pm.nombre + '. ' + bs.cursos.length + ' cursos' + (bs.otorgaEsp ? ' · da el título «' + (bs.tituloEsp || 'Especialización en ' + bs.nombre) + '»' : '') + '. El resto de la maestría está apagado.'));
-      t.appendChild(el('p', 'nota', 'Toca un curso para ver sus conexiones, o «Volver a todas las maestrías» para ver todo otra vez.'));
+    if (bs) {   // énfasis elegido: solo su nombre y su descripción, si la tiene
+      t.appendChild(el('h2', '', nombreCompletoBloque(bs, pm)));
+      if (S.capa === 'especializados') {   // un programa especializado son sus propios cursos (no los 12 de la maestría)
+        const cs = bs.cursos.map((cid) => M.cursos[M.porId.get(cid)]).filter(Boolean), n = cs.length, cred = cs.reduce((x, c) => x + c.creditos, 0);
+        t.appendChild(el('p', 'rol', n + (n === 1 ? ' curso' : ' cursos') + ' · ' + cred + (cred === 1 ? ' crédito' : ' créditos')));
+      } else subtituloCombinacion(t, pm);
+      pintarDescripcion(t, bs.descripcion);
       return;
     }
     if (pm) {
       const lit = S.nivel.reduce((sum, v) => sum + (v === 2 ? 1 : 0), 0);
       t.appendChild(el('h2', '', pm.nombre));
+      if ((S.trayLibre || (S.ruta && S.ruta.sin)) && S.ruta) {   // igual que un énfasis: título completo y cuántos cursos y créditos, sin selectores
+        if (S.trayLibre) t.querySelector('h2').textContent = pm.nombre + ' con trayectoria libre';
+        subtituloCombinacion(t, pm);
+        return;
+      }
       if (S.ruta && S.capa === 'cursos') { pintarRuta(t, pm); return; }
+      if (quieta() || S.capa === 'cursos') {   // solo se ilumina: de momento el panel lleva solo el título (luego irá aquí la información de la maestría)
+        pintarDescripcion(t, pm.descripcion);
+        return;
+      }
+      if (S.capa === 'enfasis') { subtituloCombinacion(t, pm); pintarDescripcion(t, pm.descripcion); return; }   // en la capa de énfasis: nombre y descripción, sin selectores
       t.appendChild(el('p', '', lit + ' cursos, repartidos en sus énfasis. Toca un énfasis para ver sus cursos, o elige «Cursos» para verlos todos.'));
       t.appendChild(el('p', 'nota', 'Para ver todas las maestrías otra vez, usa el botón «Volver a todas las maestrías».'));
       return;
     }
+  }
+  // Nombre completo de un énfasis o programa especializado elegido: «Maestría en… con énfasis en…» / «Programa especializado en…» (sin la maestría)
+  function nombreCompletoBloque(bs, pm) {
+    if (S.capa === 'especializados') return 'Programa especializado en ' + bs.nombre;
+    return bs.esEnfasis && pm ? pm.nombre + ' con énfasis en ' + bs.nombre : bs.nombre;
   }
   // Qué título da la combinación: maestría con énfasis, sin énfasis, y los programas especializados que completa
   function resultadoRuta(pm, completa) {
@@ -1527,8 +1795,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   // Panel «Combinación para titularse»: explica los cursos con nombre, permite armar otra a mano (tocar un curso lo agrega o quita; no deja pasarse de lo permitido) o al azar
   function pintarRuta(t, pm) {
     const M = S.modelo, R = S.ruta, esperadoN = (pm.ruta && pm.ruta.esperadoN) || 12, esperadoC = (pm.ruta && pm.ruta.esperadoC) || 36;
-    let cred = 0; R.set.forEach((i) => { cred += M.cursos[i].creditos; });
-    const n = R.set.size, completa = n === esperadoN && cred === esperadoC;
+    const tot = totalesRuta(R.set), cred = tot.cred, n = tot.n, completa = n === esperadoN && cred === esperadoC;
     t.appendChild(el('p', 'rol', n + ' de ' + esperadoN + ' cursos · ' + cred + ' de ' + esperadoC + ' créditos'));
     const barra = el('div', 'progreso'); const rel = el('div', completa ? 'lleno' : ''); rel.style.width = Math.min(100, Math.round(100 * cred / esperadoC)) + '%'; barra.appendChild(rel); t.appendChild(barra);
     // resultado: el título que da esta combinación
@@ -1542,7 +1809,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     if (S.rutaAviso) t.appendChild(el('p', 'aviso-ruta', S.rutaAviso));
     t.appendChild(el('p', '', 'Los cursos con aro y nombre en el mapa son los de esta combinación; los demás quedan tenues y su nombre sale al pasar el cursor. Toca un curso de las listas para agregarlo o quitarlo. Puedes mezclar cursos de distintos énfasis: el énfasis no es obligatorio.'));
     const fila = el('div', 'fila-ruta');
-    const rehacer = (set, aviso) => { const sc = $('panel').scrollTop; R.set = set; S.rutaAviso = aviso || ''; pintarTextoInicial(); $('panel').scrollTop = sc; S.sucio = true; };
+    const rehacer = (set, aviso) => { const sc = $('panel').scrollTop; R.set = set; S.rutaAviso = aviso || ''; aplicarFiltroBase(); pintarTextoInicial(); $('panel').scrollTop = sc; S.sucio = true; };
     const bAzar = el('button', 'boton-ruta', 'Combinación al azar'); bAzar.type = 'button'; bAzar.addEventListener('click', () => rehacer(combinacion(R.cats, true)));
     const bVaciar = el('button', 'boton-ruta suave', 'Empezar de cero'); bVaciar.type = 'button'; bVaciar.addEventListener('click', () => rehacer(new Set()));
     fila.appendChild(bAzar); fila.appendChild(bVaciar); t.appendChild(fila);
@@ -1556,7 +1823,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
         const motivo = on ? '' : marcados >= cat.req ? 'Ya completaste ' + cat.t + ' (' + cat.req + '). Quita uno para cambiarlo.' : '';
         const li = el('li'); const b = el('button', 'opcion-ruta' + (motivo ? ' bloqueado' : '')); b.type = 'button'; b.setAttribute('aria-pressed', on ? 'true' : 'false');
         if (motivo) { b.setAttribute('aria-disabled', 'true'); b.title = motivo; }
-        b.appendChild(el('span', 'marca', on ? '✓' : (motivo ? '–' : '+'))); b.appendChild(el('span', '', M.cursos[c.i].nombre));
+        b.appendChild(el('span', 'marca', on ? '✓' : (motivo ? '–' : '+'))); b.appendChild(el('span', '', nombreFicha(M.cursos[c.i])));
         b.addEventListener('click', () => {
           if (motivo) { rehacer(R.set, motivo); return; }   // no deja pasarse de lo permitido; explica por qué
           const nuevo = new Set(R.set); if (on) nuevo.delete(c.i); else nuevo.add(c.i); rehacer(nuevo);
@@ -1566,6 +1833,47 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       sec.appendChild(ul); t.appendChild(sec);
     });
   }
+  // Nombre y descripción de un curso según el énfasis (o núcleo) elegido: si la celda X de ese énfasis trae texto propio se usa
+  // ese; si no, o si no hay énfasis elegido, el general del curso.
+  const relActiva = (c) => (S.bloqueSel ? c.rels.find((r) => r.bloque === S.bloqueSel) : null);
+  // Cursos y créditos de una combinación: cada copia de un curso que se cursa varias veces suma (en la maestría y en un énfasis).
+  function totalesRuta(set) {
+    let n = 0, cred = 0;
+    set.forEach((i) => { n++; cred += S.modelo.cursos[i].creditos; });
+    return { n, cred };
+  }
+  // Copias de un curso que se cursa varias veces: el «de N» cuenta las copias que de verdad pertenecen al énfasis (o a la maestría) que se ve.
+  // Una copia general cuenta para todos los énfasis de su maestría; una copia dentro de un énfasis, solo para ese.
+  function copiasCtx(c) {
+    if (!(c.copiaTotal > 1)) return null;
+    const M = S.modelo, b = S.bloqueSel ? M.bloquePorId.get(S.bloqueSel) : null;
+    if (!b && S.ruta && S.maestriaSel) {   // selección de la maestría en general: solo cuentan las copias que están en la combinación (una por curso)
+      const enSel = M.cursos.filter((x) => x.copiaDe === c.copiaDe && S.ruta.set.has(M.porId.get(x.id))).sort((x, y) => x.copiaN - y.copiaN);
+      return { n: enSel.length, k: enSel.indexOf(c) };
+    }
+    let pertenece;
+    if (b) {
+      pertenece = (x) => x.rels.some((r) => r.obligatorio && (r.bloque === b.id || (r.prog === b.maestriaId && (!r.bloque || (M.bloquePorId.get(r.bloque) || {}).implicito) && (!r.soloEn || r.soloEn === b.id))));
+    } else if (S.maestriaSel) pertenece = (x) => x.progs.includes(S.maestriaSel);
+    else return null;
+    const en = M.cursos.filter((x) => x.copiaDe === c.copiaDe).sort((x, y) => x.copiaN - y.copiaN).filter(pertenece);
+    return { n: en.length, k: en.indexOf(c) };   // k = -1: esta copia no es de lo que se está viendo
+  }
+  const etiquetaCopia = (c) => {
+    if (!(c.copiaTotal > 1)) return '';
+    const x = copiasCtx(c);
+    if (!x || x.k < 0) return ' (' + c.copiaN + ')';
+    return x.n === 1 ? '' : ' (' + (x.k + 1) + ' de ' + x.n + ')';
+  };
+  const nombreFicha = (c) => (c.copiaTotal > 1 ? c.copiaBase + etiquetaCopia(c) : c.nombre);
+  const nombreDe = (i) => { const c = S.modelo.cursos[i], r = relActiva(c); return ((r && r.nombrePropio) || (c.copiaTotal > 1 ? c.copiaBase : c.nombre)) + etiquetaCopia(c); };
+  const descripcionDe = (c) => { const r = relActiva(c); return (r && r.descPropia) || c.descripcion; };
+  // Un curso con «O» en el énfasis elegido se ve como general: no lleva los enlaces de malla del otro énfasis donde sí es obligatorio
+  const enlaceDeOtroEnfasis = (e) => {
+    if (e.tipo !== 'bloque' || !S.bloqueSel || e.bloque === S.bloqueSel) return false;
+    const C = S.modelo.cursos;
+    return C[e.a].opciones.some((o) => o.bloque === S.bloqueSel) || C[e.b].opciones.some((o) => o.bloque === S.bloqueSel);
+  };
   const nombreProg = (id) => (S.modelo.programaPorId.get(id) || {}).nombre || id;
   const ROL_PLURAL = { laboratorio: 'laboratorio', icg: 'ICG', transversal: 'transversal' };
   function chip(texto, color, opciones) {
@@ -1617,16 +1925,24 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     $('panel').hidden = false;
     if (S.w <= 760) $('detalle').open = true;
     const colorProg = (pid) => colorNodo((M.programaPorId.get(pid) || { color: '#EFEEE8' }).color);
-    $('resumenDetalle').textContent = c.nombre;
-    t.appendChild(el('h2', '', c.nombre));
+    $('resumenDetalle').textContent = nombreFicha(c);
+    t.appendChild(el('h2', '', nombreFicha(c)));
     const obligatorio = c.rels.some((r) => r.rol !== 'electiva' && r.obligatorio);
     const rol = c.escuela ? 'Obligatorio' : obligatorio ? 'Obligatorio' : (c.electivaDestinos.length || c.electivaProgs.size) ? 'Electivo' : 'Obligatorio';
     t.appendChild(el('p', 'rol', rol + ' - ' + c.creditos + 'crd'));
+    c.opciones.forEach((o) => {
+      const b = M.bloquePorId.get(o.bloque), otros = M.cursos.filter((x) => x.opciones.some((y) => y.bloque === o.bloque));
+      t.appendChild(el('p', 'nota', 'En ' + (b ? (b.esEnfasis ? 'el énfasis ' : '') + b.nombre : 'su énfasis') + ' solo se cursa' + (o.pide > 1 ? 'n ' + o.pide : ' 1') + ' de estos ' + otros.length + ' cursos: ' + otros.map((x) => x.nombre).join(', ') + '.'));
+    });
+    { const x = copiasCtx(c);
+      if (x && x.k >= 0 && x.n > 1) t.appendChild(el('p', 'nota', 'Este curso se cursa ' + x.n + ' veces (es la vez ' + (x.k + 1) + ' de ' + x.n + ')' + (c.oferta && c.oferta.length ? '; cada vez se elige una opción de la oferta.' : '.')));
+      else if (c.copiaTotal > 1 && !x) t.appendChild(el('p', 'nota', 'Este curso se cursa varias veces según el énfasis (esta es la copia ' + c.copiaN + ').')); }
     if (c.pool && c.pool.total > 1) t.appendChild(el('p', 'nota', 'Una de ' + c.pool.total + ' opciones de ' + ROL_PLURAL[c.pool.rol] + '; cada estudiante cursa ' + c.pool.pide + '.'));
     // descripción: texto libre; las líneas que empiezan con -, •, * o «1.» se muestran como lista de opciones
-    if (c.descripcion) {
+    const descActiva = descripcionDe(c);
+    if (descActiva) {
       let ul = null;
-      c.descripcion.split(/\r?\n/).map(txt).filter(Boolean).forEach((linea) => {
+      descActiva.split(/\r?\n/).map(txt).filter(Boolean).forEach((linea) => {
         const m = linea.match(/^(?:[-•*–·]|\d+[.)])\s+(.+)$/);
         if (m) { if (!ul) { ul = el('ul', 'oferta'); t.appendChild(ul); } ul.appendChild(el('li', '', m[1])); }
         else { ul = null; t.appendChild(el('p', 'descripcion', linea)); }
@@ -1675,13 +1991,13 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     });
     $('resumenValidaciones').textContent = iss.length ? nAv + ' advertencias y ' + (iss.length - nAv) + ' notas. No impiden dibujar.' : 'Sin advertencias.';
     const b = $('btnAdvertencias'); b.dataset.n = nAv; b.textContent = 'Advertencias (' + nAv + ')';
-    const bd = $('badgeAv'); bd.textContent = nAv ? nAv + (nAv === 1 ? ' aviso' : ' avisos') : ''; bd.hidden = !nAv;
   }
 
   /* ----------------------------- selección --------------------------------- */
   function seleccionar(i) {
+    if (S.capa === 'escuela' && i != null) return;   // «Nuestra escuela» no se puede seleccionar: solo rotar
     const M = S.modelo, n = M.cursos.length;
-    S.sel = i; S.lineas = []; S.relSel = null;
+    S.sel = i; S.lineas = []; S.relSel = null; S.escSel = i != null && !!S.modelo.cursos[i].escuela;
     actualizarPivote();
     if (i == null) {
       aplicarFiltroBase();
@@ -1720,18 +2036,19 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
         S.tN[j] = enBloque ? 1 : enProg ? 0.85 : (enDerivado || enElec) ? 0.65 : 0.2;
       }
       if (S.filtro.size && S.nivel[j] === 0) { S.tM[j] *= 0.5; S.tB[j] *= 0.5; S.tN[j] *= 0.6; } // lo fuera del filtro se apaga más
+      if (S.capa === 'cursos' && j !== i) { S.tN[j] = 0.18; S.tM[j] = 0.03; S.tB[j] = 0.03; }   // en Cursos solo brilla el elegido; el resto queda como apagado por hover, sin brillo
       if (j !== i && bloque.has(j)) S.lineas.push({ a: i, b: j, w: 0.6 });
     }
     // los cursos más conectados con el elegido (su bloque, prerrequisitos y correquisitos) se quedan a la vista junto a él
     S.relSel = new Set(bloque);
     M.cursos.forEach((o, j) => { if (o.prereq.includes(c.id) || c.prereq.includes(o.id) || c.coreq.includes(o.id) || o.coreq.includes(c.id)) S.relSel.add(j); });
     describir(i);
-    centrarEn(i);
+    if (S.capa !== 'cursos') centrarEn(i);   // en Cursos el curso elegido no se centra
     S.sucio = true;
   }
   // Ir a un curso desde el buscador o un enlace: si está plegado en una burbuja, se pasa al nivel «Cursos»
   function elegirCurso(i) {
-    if (objetivoAbre(i) !== 1) fijarCapa('cursos');
+    if (objetivoAbre(i) !== 1) fijarCapa('cursos', true);
     seleccionar(i);
   }
   // Al buscar o elegir un curso, la vista se desplaza para que quede en el centro de la zona libre de la pantalla
@@ -1791,21 +2108,53 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       // el lado: el más cercano a donde estaban los troncales (el centro del layout), para que no den la vuelta a la maestría;
       // a una distancia que deja un pequeño espacio entre las dos áreas
       const dl = Math.hypot(hx, hy) || 1, ux = dl < 1e-3 ? 1 : -hx / dl, uy = dl < 1e-3 ? 0 : -hy / dl;
-      const dEsc = md * 0.8 + rEsc * 1.35 + 8, cx = hx + ux * dEsc, cy = hy + uy * dEsc;
-      const escIdx = []; S.modelo.cursos.forEach((c, i) => { if (c.escuela) escIdx.push(i); });
+      const dEsc = quieta() ? md * 0.8 * COMPACTO() + rEsc + 6 : md * 0.8 + rEsc * 1.35 + 8, cx = hx + ux * dEsc, cy = hy + uy * dEsc;
+      const escIdx = []; S.modelo.cursos.forEach((c, i) => { if (c.escuela || S.elecAtr.has(i)) escIdx.push(i); });
       for (let i = 0; i < S.pos.X.length; i++) {
         const a = S.atr[i]; if (a < 0.002) continue;
-        const esc = S.modelo.cursos[i].escuela;
+        const esc = S.modelo.cursos[i].escuela || S.elecAtr.has(i);
+        if (quieta() && !S.modelo.cursos[i].escuela && (S.elecAtr.has(i) || (S.elecUlt && S.elecUlt.has(i)))) continue;   // en vistas quietas el electivo sale solo en pantalla (ver plegar): no agranda el círculo de su maestría
         let tx = hx, ty = hy;
         if (esc) { const k = escIdx.indexOf(i), ang = (k / Math.max(1, escIdx.length)) * 6.2832 + 0.6, rr = rEsc * (k % 2 ? 0.55 : 0.9); tx = cx + Math.cos(ang) * rr; ty = cy + Math.sin(ang) * rr; }
         S.pos.X[i] += (tx - S.pos.X[i]) * a; S.pos.Y[i] += (ty - S.pos.Y[i]) * a; S.pos.Z[i] += (hz - S.pos.Z[i]) * a;
       }
     }
+    // los generales de cada maestría con énfasis se juntan al centro de sus énfasis (como los troncales al centro de todo)
+    generalesPorMaestria().forEach(({ gen, bloques, unico }) => {
+      if (unico) {
+        // sin énfasis: los generales al centro y los cursos del programa especializado repartidos alrededor
+        const b = S.modelo.bloquePorId.get(bloques[0]), mem = b ? b.cursos.map((cid) => S.modelo.porId.get(cid)).filter((j) => j != null) : [];
+        if (!mem.length) return;
+        const todos = gen.concat(mem); let cx = 0, cy = 0, cz = 0; todos.forEach((j) => { cx += P.X[j]; cy += P.Y[j]; cz += P.Z[j]; }); cx /= todos.length; cy /= todos.length; cz /= todos.length;
+        const md = mem.reduce((a, j) => a + Math.hypot(P.X[j] - cx, P.Y[j] - cy), 0) / mem.length, rg = Math.max(10, md * 0.3), anillo = Math.max(rg * 2.6, md * 1.5);
+        gen.forEach((i, k) => { const ang = (k / gen.length) * 6.2832 + 0.6, rr = rg * (k % 2 ? 0.55 : 0.9); P.X[i] = cx + Math.cos(ang) * rr; P.Y[i] = cy + Math.sin(ang) * rr; P.Z[i] = cz; });
+        const orden = mem.slice().sort((a, c2) => Math.atan2(P.Y[a] - cy, P.X[a] - cx) - Math.atan2(P.Y[c2] - cy, P.X[c2] - cx)), a0 = Math.atan2(P.Y[orden[0]] - cy, P.X[orden[0]] - cx);
+        orden.forEach((j, k) => { const ang = a0 + (6.2832 * k) / orden.length; P.X[j] = cx + Math.cos(ang) * anillo; P.Y[j] = cy + Math.sin(ang) * anillo; P.Z[j] = cz; });
+        return;
+      }
+      const cs = [];
+      bloques.forEach((bid) => {
+        const b = S.modelo.bloquePorId.get(bid), mem = b ? b.cursos.map((cid) => S.modelo.porId.get(cid)).filter((j) => j != null) : [];
+        if (mem.length < 2) return;
+        let x = 0, y = 0, z = 0; mem.forEach((j) => { x += P.X[j]; y += P.Y[j]; z += P.Z[j]; }); cs.push({ x: x / mem.length, y: y / mem.length, z: z / mem.length });
+      });
+      if (cs.length < 2) return;
+      const cx = cs.reduce((a, c) => a + c.x, 0) / cs.length, cy = cs.reduce((a, c) => a + c.y, 0) / cs.length, cz = cs.reduce((a, c) => a + c.z, 0) / cs.length;
+      const md = cs.reduce((a, c) => a + Math.hypot(c.x - cx, c.y - cy), 0) / cs.length, r = Math.max(8, md * 0.22);
+      gen.forEach((i, k) => { const ang = (k / gen.length) * 6.2832 + 0.6, rr = r * (k % 2 ? 0.55 : 0.9); P.X[i] = cx + Math.cos(ang) * rr; P.Y[i] = cy + Math.sin(ang) * rr; P.Z[i] = cz; });
+    });
     const yaw = (S.giroY + (S.vaiven ? Math.sin(t * 0.00008) * 0.6 : 0)) * d;
     const pit = (S.giroX + 0.28 + (S.vaiven ? Math.sin(t * 0.00006) * 0.1 : 0)) * d;
     const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pit), sp = Math.sin(pit);
     const foco = Math.max(900, P.R * 2.4); // la cámara queda siempre fuera del conjunto, aunque gire por completo
-    const escala = Math.min(S.w, S.h) * 0.5 / (P.R * 1.18) * (S.w < 560 ? 1.1 : 1) * S.zoom;
+    // «Nuestra escuela» y «Maestrías» parten con más zoom (la constelación se ve más grande); el cambio de vista es suave
+    const kObj = S.capa === 'maestrias' ? ZOOM_INICIAL_EXTRA : S.capa === 'escuela' ? ZOOM_ESCUELA_EXTRA : 1;
+    const dObj = S.capa === 'escuela' ? -DESPLAZAR_IZQ_ESCUELA * S.w : S.capa === 'especializados' ? -0.03 * S.w : -DESPLAZAR_IZQ * S.w;   // en Programas especializados poco: su leyenda de la izquierda es larga   // todas las vistas un poco a la izquierda
+    if (S.kDesp == null) S.kDesp = dObj;
+    if (Math.abs(dObj - S.kDesp) > 0.5) { S.kDesp += (dObj - S.kDesp) * (reducir ? 1 : 0.12); S.sucio = true; } else S.kDesp = dObj;
+    if (S.kBase == null) S.kBase = kObj;
+    if (Math.abs(kObj - S.kBase) > 0.002) { S.kBase += (kObj - S.kBase) * (reducir ? 1 : 0.12); S.sucio = true; } else S.kBase = kObj;
+    const escala = Math.min(S.w, S.h) * 0.5 / (P.R * 1.18) * (S.w < 560 ? 1.1 : 1) * ESCALA_BASE * S.kBase * S.zoom;   // ESCALA_BASE: todo parte un poco más grande
     S.escala = escala;
     const cx = S.w / 2 + S.panX, cyy = S.h / 2 + S.panY;
     for (let i = 0; i < n; i++) {
@@ -1843,23 +2192,28 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   function actualizarPivote() {
     const M = S.modelo; let idx = null;
     if (S.sel != null) idx = [S.sel];
+    else if (S.bloqueSel && S.ruta && S.ruta.set.size) idx = [...S.ruta.set];
     else if (S.bloqueSel) { const b = M.bloquePorId.get(S.bloqueSel); idx = b ? b.cursos.map((cid) => M.porId.get(cid)).filter((j) => j != null) : null; }
     else if (S.troncalesSel) { idx = []; M.cursos.forEach((c, i) => { if (c.escuela) idx.push(i); }); }
     else if (S.maestriaSel) { idx = []; M.cursos.forEach((c, i) => { if (!c.escuela && c.progs.includes(S.maestriaSel)) idx.push(i); }); }
+    if (S.sel == null || S.capa === 'cursos') idx = null;   // en Cursos tampoco se fija el curso elegido al centro
     S.pivote = idx && idx.length ? idx : null;
     if (S.pivote) S.pivoteUlt = S.pivote;
   }
   // Centro estático: sin nada elegido, «Cursos troncales» queda en el centro de la zona libre (entre los paneles) y el resto
   // a su alrededor. Con algo elegido el centrado se suelta para que el zoom automático enfoque lo elegido.
   function centrarTroncales() {
-    const n = S.modelo.cursos.length, enfoque = S.filtro.size > 0 || S.sel != null;
+    const n = S.modelo.cursos.length, d = S.desv;
+    // con algo elegido (maestría, énfasis, troncales o curso) la vista se queda donde estaba al hacer clic: no se vuelve a centrar nada
+    if (S.filtro.size > 0 || S.sel != null) { for (let i = 0; i < n; i++) { S.sx[i] += d.x; S.sy[i] += d.y; } return; }
+    const enfoque = false;
     let ex = 0, ey = 0, ne = 0;
     for (let i = 0; i < n; i++) if (S.modelo.cursos[i].escuela) { ex += S.sx[i]; ey += S.sy[i]; ne++; }
     if (!ne) { for (let i = 0; i < n; i++) { ex += S.sx[i]; ey += S.sy[i]; } ne = n; }
     ex /= ne; ey /= ne;
     const C = centroLibre();
     const tx = enfoque ? 0 : C.x + S.panX - ex, ty = enfoque ? 0 : C.y + S.panY - ey;
-    const d = S.desv, k = reducir || enfoque ? 1 : 0.12;
+    const k = reducir || enfoque ? 1 : 0.12;
     if (Math.abs(tx - d.x) > 0.3 || Math.abs(ty - d.y) > 0.3) { d.x += (tx - d.x) * k; d.y += (ty - d.y) * k; S.sucio = true; } else { d.x = tx; d.y = ty; }
     for (let i = 0; i < n; i++) { S.sx[i] += d.x; S.sy[i] += d.y; }
   }
@@ -1908,7 +2262,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     const dar = (id, o) => { if (!idx.has(id)) { idx.set(id, lista.length); lista.push(Object.assign({ id, mem: [], ring: false, esc: false, maestriaId: null, padre: null, progColor: null }, o)); } return idx.get(id); };
     M.cursos.forEach((c, i) => {
       let g;
-      if (c.escuela) g = dar('esc', { nombre: 'Cursos obligatorios', esc: true });
+      if (c.escuela) g = dar('esc', { nombre: 'Cursos troncales', esc: true });
       else {
         const tp = c.progs.map((pid) => M.programaPorId.get(pid)).find(esProgTop);
         if (!tp) g = dar('sin', { nombre: 'Sin programa' });
@@ -1933,6 +2287,8 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   // los cursos de toda la escuela se abren junto con la maestría elegida (nivel 1), como siempre
   const objetivoAbre = (i) => {
     if (S.capa === 'cursos') return 1;
+    if (quieta()) return 0;   // en Maestrías nada se abre ni se separa: lo elegido solo se ilumina
+    if (S.ruta && S.ruta.set.size) return S.ruta.set.has(i) ? 1 : 0;   // los 12 cursos de la combinación salen de sus círculos; los círculos de los énfasis se mantienen
     if (!S.bloqueSel && !S.troncalesSel) return 0;   // elegir una maestría la divide en énfasis; no abre sus cursos
     return S.filtro.size && S.nivel[i] >= 2 ? 1 : 0;
   };
@@ -1947,11 +2303,14 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       if (d !== 0) { if (Math.abs(d) <= paso) S.ab[i] = T; else { S.ab[i] += d > 0 ? paso : -paso; S.sucio = true; } }
       // visibilidad: en «programas especializados» solo se ven las mini constelaciones que aplican (más lo que esté abierto)
       // con un curso elegido se ven él y los más conectados con él (su bloque, prerrequisitos y correquisitos); lo demás se desvanece
-      const V = S.sel != null ? ((i === S.sel || (S.relSel && S.relSel.has(i))) ? 1 : 0) : (S.capa === 'especializados' && T !== 1 && !gr.lista[gr.de[i]].ring ? 0 : 1), dv = V - S.av[i];
+      // con un curso elegido solo se ve ese punto (si es troncal conserva los asociados)
+      const V = S.sel != null && S.capa !== 'cursos' ? ((i === S.sel || (S.escSel && S.relSel && S.relSel.has(i))) ? 1 : 0) : (S.capa === 'especializados' && T !== 1 && !gr.lista[gr.de[i]].ring ? 0 : 1), dv = V - S.av[i];
       if (dv !== 0) { if (Math.abs(dv) <= paso * 1.4) S.av[i] = V; else { S.av[i] += dv > 0 ? paso * 1.4 : -paso * 1.4; S.sucio = true; } }
     }
   }
   // Factor de compactación de un grupo cuando no está abierto: la constelación se conserva, solo se junta
+  // Maestrías y Programas especializados son vistas quietas: lo elegido solo se ilumina (sin zoom, sin centrar, sin abrir cursos ni dar nombres)
+  const quieta = () => S.capa === 'maestrias' || S.capa === 'especializados' || S.capa === 'escuela';
   const COMPACTO = () => (S.capaBurbuja === 'maestrias' ? 0.5 : 0.58);
   // junta los puntos de cada grupo alrededor del centro de su halo (el centro se mide con las posiciones sin juntar)
   function plegar() {
@@ -1966,15 +2325,58 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       px[g] = b ? b.x : S.gcx[g]; py[g] = b ? b.y : S.gcy[g];
     }
     const cm = COMPACTO(), mezcla = S.blendHasta > performance.now() && S.pfOk;
+    const ge = quieta() ? L.findIndex((q) => q.esc) : -1, eset = S.elecAtr.size ? S.elecAtr : (S.elecUlt || S.elecAtr);
+    // el electivo se queda FUERA del círculo de los troncales (sin agrandarlo), del lado contrario a la maestría elegida, tocándolo
+    let destinoElectivo = () => ({ x: 0, y: 0 });
+    if (ge >= 0 && eset.size) {
+      const be = S.bur.get('esc'), ex = be ? be.x : px[ge], ey = be ? be.y : py[ge], R = be ? be.r * (be.pz || 1) : 40;
+      let mx = 0, my = 0, mn = 0;
+      for (let i = 0; i < n; i++) if (!S.modelo.cursos[i].escuela && S.nivel[i] === 2 && !eset.has(i) && S.av[i] > 0.3) { mx += S.sx[i]; my += S.sy[i]; mn++; }
+      let ux = mn ? ex - mx / mn : (S.dirElec ? S.dirElec.x : 0), uy = mn ? ey - my / mn : (S.dirElec ? S.dirElec.y : -1); const ul = Math.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
+      if (mn) S.dirElec = { x: ux, y: uy };   // al soltar la selección se recuerda el lado, para que regrese sin saltos
+      const lista = [...eset];
+      destinoElectivo = (i) => { const k = lista.indexOf(i), ang = (k - (lista.length - 1) / 2) * 0.7, c = Math.cos(ang), s2 = Math.sin(ang); return { x: ex + (ux * c - uy * s2) * (R + 20), y: ey + (ux * s2 + uy * c) * (R + 20) }; };
+    }
     for (let i = 0; i < n; i++) {
       const e = S.ab[i], g = gr.de[i];
       if (e < 0.999) {
         const k = e * e * (3 - 2 * e), f = cm + (1 - cm) * k;
         S.sx[i] = px[g] + (S.sx0[i] - S.gcx[g]) * f; S.sy[i] = py[g] + (S.sy0[i] - S.gcy[g]) * f;
       }
+      // en Maestrías el electivo de la combinación viaja con los troncales, junto a la maestría, y regresa a su círculo al soltar la selección
+      if (ge >= 0 && eset.has(i) && S.atr[i] > 0.002) {
+        const a = Math.min(1, S.atr[i]), tg = destinoElectivo(i);
+        S.sx[i] += (tg.x - S.sx[i]) * a; S.sy[i] += (tg.y - S.sy[i]) * a;
+      }
       // al cambiar de nivel los puntos viajan suavemente a su nuevo grupo, sin saltos
       if (mezcla) { S.sx[i] = S.pfx[i] + (S.sx[i] - S.pfx[i]) * 0.14; S.sy[i] = S.pfy[i] + (S.sy[i] - S.pfy[i]) * 0.14; S.sucio = true; }
       S.pfx[i] = S.sx[i]; S.pfy[i] = S.sy[i];
+    }
+    // en las vistas quietas cada punto se queda dentro del círculo de su grupo (los cursos compartidos u optativos de otra maestría se
+    // quedaban afuera): solo salen los que se acercan a propósito (los troncales y el electivo de la selección)
+    if (quieta()) {
+      for (let i = 0; i < n; i++) {
+        if (S.atr[i] > 0.002 || eset.has(i)) continue;
+        const g = gr.de[i], bu = S.bur.get(L[g].id); if (!bu || bu.abierta) continue;
+        const rmax = bu.r * (bu.pz || 1) * 0.86, dx = S.sx[i] - bu.x, dy = S.sy[i] - bu.y, d = Math.hypot(dx, dy);
+        if (d > rmax && d > 0.01) { S.sx[i] = bu.x + dx / d * rmax; S.sy[i] = bu.y + dy / d * rmax; }
+      }
+    }
+    // en Maestrías los puntos compactados no se montan unos sobre otros: se apartan lo justo (los de la combinación elegida, con más aire por su aro)
+    if (quieta()) {
+      const vis = []; for (let i = 0; i < n; i++) if (S.av[i] > 0.3) vis.push(i);
+      const dest = (i) => !!(S.ruta && S.ruta.set.has(i));
+      for (let pasada = 0; pasada < 6; pasada++) {
+        for (let a = 0; a < vis.length; a++) for (let b = a + 1; b < vis.length; b++) {
+          const i = vis[a], j = vis[b];
+          const minD = (dest(i) || dest(j) ? 30 : 17) * Math.pow(S.zoom, 0.35);
+          let dx = S.sx[j] - S.sx[i], dy = S.sy[j] - S.sy[i], d = Math.hypot(dx, dy);
+          if (d >= minD) continue;
+          if (d < 0.01) { const ang = (i * 2.4 + j) % 6.2832; dx = Math.cos(ang); dy = Math.sin(ang); d = 1; }
+          const m = (minD - d) / 2 * 0.6, ux = dx / d, uy = dy / d;
+          S.sx[i] -= ux * m; S.sy[i] -= uy * m; S.sx[j] += ux * m; S.sy[j] += uy * m;
+        }
+      }
     }
     S.pfOk = true;
   }
@@ -1982,6 +2384,8 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   // zonas ocupadas por los paneles flotantes (en coordenadas del lienzo); se miden de vez en cuando, no en cada cuadro
   function medirReservas() {
     const ahora = performance.now();
+    // en Maestrías, elegir algo abre paneles y despliega la leyenda, pero la vista no se mueve: se usan las zonas de cuando no había nada elegido
+    if (quieta() && (S.maestriaSel || S.bloqueSel || S.troncalesSel || S.sel != null) && S.reservasBase) return S.reservasBase;
     if (S.reservas && ahora - S.tReservas < 350) return S.reservas;
     S.tReservas = ahora;
     const c = lienzo.getBoundingClientRect(), res = [];
@@ -1990,7 +2394,9 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       const r = e.getBoundingClientRect();
       res.push({ x0: r.left - c.left - 8, y0: r.top - c.top - 8, x1: r.right - c.left + 8, y1: r.bottom - c.top + 8 });
     });
-    S.reservas = res; return res;
+    S.reservas = res;
+    if (!(S.maestriaSel || S.bloqueSel || S.troncalesSel || S.sel != null)) S.reservasBase = res;
+    return res;
   }
   // centro de la pantalla (en vertical, entre el buscador y la barra de niveles): ahí se queda «Cursos troncales»
   function centroLibre() {
@@ -2000,12 +2406,12 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       if (q.x0 < W / 2 && q.x1 > W / 2) { if ((q.y0 + q.y1) / 2 < H / 2) top = Math.max(top, q.y1); else bot = Math.min(bot, q.y0); }
     });
     // en horizontal el centro es siempre el de la pantalla: abrir o cerrar la leyenda no lo corre
-    return { x: W / 2, y: (top + bot) / 2 };
+    return { x: W / 2 + (S.kDesp || 0), y: (top + bot) / 2 };   // S.kDesp: en Nuestra escuela y Maestrías la constelación queda un poco a la izquierda
   }
   function actualizarBurbujas() {
     const gr = grupos(), L = gr.lista, W = S.w, H = S.h;
     const enCursos = S.capa === 'cursos';
-    const nivel = enCursos ? S.capaBurbuja : S.capa;   // en «cursos» las burbujas siguen ahí mientras los puntos terminan de abrirse o de recogerse
+    const nivel = (enCursos || S.capa === 'escuela') ? S.capaBurbuja : S.capa;   // en «cursos» las burbujas siguen ahí mientras los puntos terminan de abrirse o de recogerse
     if (enCursos) {
       let todo = true; for (let i = 0; i < S.ab.length; i++) if (S.ab[i] < 0.999) { todo = false; break; }
       if (todo) { S.bur.clear(); return; }
@@ -2019,8 +2425,10 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       const ds = g.mem.map((i) => Math.hypot(S.sx0[i] - S.gcx[k], S.sy0[i] - S.gcy[k])).sort((x, y) => x - y);
       const md90 = ds.length ? ds[Math.min(ds.length - 1, Math.floor(ds.length * 0.9))] : 0;
       let r = md90 * cm * 1.15 + 26, a = 1;
+      // el círculo de los troncales mantiene su tamaño al acercarse a una maestría y al regresar: se mide en reposo y se conserva
+      if (g.esc && quieta()) { let mx = 0; for (let q = 0; q < S.atr.length; q++) if (S.atr[q] > mx) mx = S.atr[q]; if (mx < 0.002 || !S.escReposo) S.escReposo = r; else r = S.escReposo; }
       if (abierta) { const md = ds.length ? ds[ds.length - 1] : 0; r = md * 1.15 + 26; a = 0.22; }
-      else if (S.filtro.size) a = (g.maestriaId && g.maestriaId === S.maestriaSel && !S.bloqueSel && !S.troncalesSel) ? 1 : 0.35;   // los énfasis de la maestría elegida quedan vivos
+      else if (S.filtro.size) a = (g.maestriaId && g.maestriaId === S.maestriaSel && !S.bloqueSel && !S.troncalesSel) || S.capa === 'maestrias' || S.capa === 'especializados' ? 1 : 0.35;   // los énfasis de la maestría elegida quedan vivos
       // profundidad de la burbuja: promedio de la de sus cursos (con un mínimo de relieve aunque la vista sea plana)
       let zs = 0, zl = 0; g.mem.forEach((i) => { zs += S.sz[i]; zl += S.pos.Z[i]; });
       const zEff = zs / g.mem.length + (zl / g.mem.length) * 0.5 * (1 - S.profundidad);
@@ -2035,7 +2443,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     // los troncales ya no se clavan al centro: flotan donde les toca en el layout, como los demás grupos
     // separación: si dos burbujas se encimarían, se apartan (las abiertas no se mueven) y se mantienen fuera de los paneles flotantes
     // en la vista normal las burbujas se mantienen dentro de la pantalla y fuera de los paneles; con zoom no: lo que no cabe sale de la pantalla
-    const libre = Math.abs(S.zoom - 1) < 0.05 && !S.filtro.size && S.sel == null, reservas = libre ? medirReservas() : [];
+    const libre = Math.abs(S.zoom - 1) < 0.05 && (quieta() || (!S.filtro.size && S.sel == null)), reservas = libre ? medirReservas() : [];
     // con muchas burbujas (énfasis) se abre un poco el conjunto y se deja más aire para sus nombres
     const muchas = nivel !== 'maestrias', holgura = muchas ? 22 : 30;   // solo evita que se monten; las distancias son las del layout
     // acerca los grupos a «Cursos troncales» (o al centro del conjunto): la distancia sigue siendo la del layout, solo más corta;
@@ -2115,6 +2523,12 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     if (!g.bloque) return g.nombre;
     if (S.capa === 'especializados') return 'Programa especializado en ' + g.bloque;
     return (g.esEnfasis ? 'Énfasis en ' : 'Núcleo: ') + g.bloque;
+  };
+  // el título del círculo señalado o elegido se lee a plena luz (aunque su círculo esté tenue por haber algo elegido)
+  const alfaTitulo = (s) => {
+    const base = (s.g.esc && S.maestriaSel && !S.troncalesSel ? Math.max(s.al, 0.85) : s.al) * fHalo(s);
+    const señalado = S.hk > 0.05 && (s === S.focoB || (S.capa === 'maestrias' && s.g.esc && S.focoB && !S.focoB.g.esc) || (S.focoHalo && S.focoHalo(s)));
+    return señalado ? Math.max(base, Math.min(1, S.hk)) : base;
   };
   const cuentaBurbuja = (g) => g.mem.length + (g.mem.length === 1 ? ' curso' : ' cursos');
   function partirTexto(texto, maxW) {
@@ -2221,9 +2635,9 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
         ctx.setLineDash([2, 6]); ctx.strokeStyle = tinta; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(s.x, s.y, rr, 0, 6.2832); ctx.stroke(); ctx.setLineDash([]);
       } else {
         const g = ctx.createRadialGradient(s.x, s.y, rr * 0.1, s.x, s.y, rr);
-        g.addColorStop(0, rgba(claro ? 0.22 : 0.34)); g.addColorStop(0.62, rgba(claro ? 0.14 : 0.2)); g.addColorStop(1, rgba(0));
+        g.addColorStop(0, rgba(claro ? 0.3 : 0.46)); g.addColorStop(0.62, rgba(claro ? 0.2 : 0.29)); g.addColorStop(1, rgba(0));
         ctx.fillStyle = g; ctx.beginPath(); ctx.arc(s.x, s.y, rr, 0, 6.2832); ctx.fill();
-        if ((s === S.focoB || (S.focoHalo && S.focoHalo(s))) && S.hk > 0) { ctx.globalAlpha = s.al * 0.7 * S.hk; ctx.fill(); ctx.globalAlpha = s.al; }   // el halo señalado se enciende un poco más
+        if ((s === S.focoB || (S.capa === 'maestrias' && s.g.esc && S.focoB && !S.focoB.g.esc) || (S.focoHalo && S.focoHalo(s))) && S.hk > 0) { ctx.globalAlpha = s.al * 0.45 * S.hk; ctx.fill(); ctx.globalAlpha = s.al; }   // el halo señalado se enciende un poco más
         ctx.setLineDash([2, 6]); ctx.strokeStyle = rgba(0.6); ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(s.x, s.y, rr * 0.96, 0, 6.2832); ctx.stroke(); ctx.setLineDash([]);
       }
       if (S.capa === 'especializados' && s.g.ring) { ctx.strokeStyle = tinta; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(s.x, s.y, rr + 4, 0, 6.2832); ctx.stroke(); }
@@ -2231,10 +2645,19 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     // nombres: debajo del halo o, si estorban, encima o al lado (que pisen lo menos posible)
     const etiquetas = [];
     arr.forEach((s) => {
-      const suyo = S.maestriaSel && !S.bloqueSel && !S.troncalesSel && (s.g.maestriaId === S.maestriaSel || s.g.esc);   // con una maestría elegida, solo sus énfasis llevan nombre
-      if ((S.filtro.size && !suyo) || s.abierta || s.al < 0.15) return;   // con algo elegido, las demás cosas no llevan texto
+      const suyo = S.maestriaSel && !S.bloqueSel && !S.trayLibre && !S.troncalesSel && S.capa !== 'cursos' && s.g.esc && !s.g.maestriaId;   // con una maestría elegida, los énfasis NO llevan nombre en el canvas (salen en el menú de la izquierda); solo el grupo de la escuela
+      const señalado = S.hk > 0.05 && (s === S.focoB || (S.capa === 'maestrias' && s.g.esc && S.focoB && !S.focoB.g.esc) || (S.focoHalo && S.focoHalo(s)));
+      if (quieta() ? !señalado : (S.filtro.size && !suyo)) return;   // en Maestrías ningún halo lleva nombre salvo el que señalas
+      if (s.abierta || s.al < 0.15) return;   // con algo elegido, las demás cosas no llevan texto
       const rr = s.r * (s.pz || 1);
-      const lineas = partirTexto(nombreBurbuja(s.g), Math.max(150, rr * 2));
+      // con un énfasis elegido en Maestrías, el título de la maestría se lee completo: «Maestría en… con énfasis en…»
+      let titulo = nombreBurbuja(s.g);
+      if (S.capa === 'maestrias' && S.bloqueSel && !s.g.esc && !s.g.bloque && s.g.maestriaId === S.maestriaSel) {
+        const bs = S.modelo.bloquePorId.get(S.bloqueSel);
+        if (bs && bs.esEnfasis) titulo = nombreCompletoBloque(bs, S.modelo.programaPorId.get(S.maestriaSel));
+      }
+      if (S.capa === 'maestrias' && S.trayLibre && !S.bloqueSel && !s.g.esc && !s.g.bloque && s.g.maestriaId === S.maestriaSel) titulo = nombreBurbuja(s.g) + ' con trayectoria libre';
+      const lineas = partirTexto(titulo, Math.max(150, rr * 2));
       etiquetas.push({ s, rr, lineas, ancho: Math.max(...lineas.map((l) => ctx.measureText(l).width)) });
     });
     const alto = 20, centro = centroLibre(), cajas = [];
@@ -2292,7 +2715,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       else { s.lx += (tx - s.lx) * 0.25; s.ly += (ty - s.ly) * 0.25; if (Math.abs(tx - s.lx) + Math.abs(ty - s.ly) > 0.5) S.sucio = true; }
       cajas.push({ x0: s.lx - wb / 2 - 4, x1: s.lx + wb / 2 + 4, y0: s.ly - 2, y1: s.ly + hb });
       if (g) { globos.push({ e, wb, hb, pad }); return; }
-      ctx.globalAlpha = (s.g.esc && S.maestriaSel && !S.troncalesSel ? Math.max(s.al, 0.85) : s.al) * fHalo(s);
+      ctx.globalAlpha = alfaTitulo(s);
       e.lineas.forEach((l, k) => {
         const y = s.ly + alto / 2 + k * alto;
         ctx.lineWidth = 4; ctx.strokeStyle = papel; ctx.strokeText(l, s.lx, y);
@@ -2303,7 +2726,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     globos.forEach(({ e, wb, hb, pad }) => {
       const { s, rr } = e, x0 = s.lx - wb / 2, y0 = s.ly, cx = s.lx, cy = y0 + hb / 2, col = colorGrupo(s.g), rgb = colorRgb(col);
       let ux = cx - s.x, uy = cy - s.y; const dl = Math.hypot(ux, uy) || 1; ux /= dl; uy /= dl;
-      ctx.globalAlpha = (s.g.esc && S.maestriaSel && !S.troncalesSel ? Math.max(s.al, 0.85) : s.al) * fHalo(s);
+      ctx.globalAlpha = alfaTitulo(s);
       dibujarGuia({ x0, y0, wb, hb, tipx: s.x + ux * rr * 0.97, tipy: s.y + uy * rr * 0.97, color: 'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',0.95)', punto: true });
       e.lineas.forEach((l, k) => {
         const y = y0 + pad + alto / 2 + k * alto;
@@ -2317,7 +2740,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   // (maestrías, énfasis, programas, troncales) son de las capas de afuera y ya no salen aquí.
   // La COMBINACIÓN para titularse (solo al elegir una maestría en general, en la vista Cursos): categorías con sus cursos posibles
   // (ICG, laboratorio, transversales, disciplinares de un énfasis, proyectos, electivo) y la selección actual (S.ruta.set).
-  function categoriasRuta(id) {
+  function categoriasRuta(id, bid) {
     const M = S.modelo, cats = [];
     const pool = (tipo, t) => {
       const cand = []; M.cursos.forEach((c, i) => { if (c.escuela && c.tipo === tipo) cand.push({ i }); });
@@ -2325,12 +2748,24 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       const pide = (M.cursos[cand[0].i].pool && M.cursos[cand[0].i].pool.pide) || 1;
       cats.push({ clave: tipo, t, req: Math.min(pide, cand.length), cand });
     };
-    pool('icg', 'ICG'); pool('laboratorio', 'Laboratorio'); pool('transversal', 'Transversales');
-    const bloques = M.bloques.filter((b) => b.maestriaId === id && !b.implicito && b.cursos.length), dcand = [];
-    bloques.forEach((b) => b.cursos.forEach((cid) => { const j = M.porId.get(cid); if (j != null) dcand.push({ i: j, sub: (b.esEnfasis ? 'Énfasis en ' : 'Núcleo: ') + b.nombre, bid: b.id }); }));
-    M.cursos.forEach((c, i) => { if (!c.escuela && c.progs.includes(id) && !c.bloquesReales.length && c.rels.some((r) => r.prog === id && r.rol === 'disciplinar' && r.obligatorio)) dcand.push({ i, sub: 'Cursos de la maestría' }); });
-    if (dcand.length) cats.push({ clave: 'disciplinar', t: 'Cursos disciplinares', req: bloques.length ? Math.max(...bloques.map((b) => b.cursos.length)) : dcand.length, cand: dcand });
-    const pc = []; M.cursos.forEach((c, i) => { if (!c.escuela && c.rels.some((r) => r.prog === id && r.rol === 'proyecto' && r.obligatorio)) pc.push({ i }); });
+    pool('icg', 'ICG'); pool('transversal', 'Transversales');
+    // los laboratorios no son de la escuela: son los asociados a la maestría elegida
+    const lab = []; M.cursos.forEach((c, i) => { if (!c.escuela && c.tipo === 'laboratorio' && c.progs.includes(id)) lab.push({ i }); });
+    if (lab.length) cats.push({ clave: 'laboratorio', t: 'Laboratorio', req: Math.min((M.cursos[lab[0].i].pool && M.cursos[lab[0].i].pool.pide) || 1, lab.length), cand: lab });
+    const bloques = M.bloques.filter((b) => b.maestriaId === id && !b.implicito && b.cursos.length), dcand = [], gcand = [];
+    const fijo = bid ? bloques.find((b) => b.id === bid) : null;   // con un énfasis elegido en el menú, solo se ofrecen los cursos de ese énfasis
+    (fijo ? [fijo] : bloques).forEach((b) => b.cursos.forEach((cid) => { const j = M.porId.get(cid); if (j != null) dcand.push({ i: j, sub: (b.esEnfasis ? 'Énfasis en ' : 'Núcleo: ') + b.nombre, bid: b.id }); }));
+    // con un énfasis elegido que pide «solo N de estos», los marcados con O salen de los que siempre van y forman su propio grupo
+    // (pueden ser generales o estar dentro de otro énfasis, y de cualquier tipo: la O manda)
+    const ocand = []; let opide = 1;
+    const enO = (c) => (bid && !c.escuela && c.progs.includes(id)) ? c.opciones.find((x) => x.bloque === bid) : null;
+    M.cursos.forEach((c, i) => { const o = enO(c); if (o) { ocand.push({ i, sub: 'Elige ' + o.pide }); opide = Math.max(opide, o.pide); } });
+    const soloEnOtro = (c) => { const so = c.rels.find((r) => r.soloEn); return !!so && so.soloEn !== bid && !(!bid && bloques.length === 1); };   // sin énfasis elegido y con un solo bloque, la copia general también va   // la O de «X O»: general solo para su énfasis
+    M.cursos.forEach((c, i) => { if (!c.escuela && c.progs.includes(id) && !enO(c) && !soloEnOtro(c) && !c.bloquesReales.length && c.rels.some((r) => r.prog === id && r.rol === 'disciplinar' && r.obligatorio)) gcand.push({ i, sub: 'Cursos de la maestría' }); });
+    if (gcand.length) cats.push({ clave: 'general', t: 'Cursos de la maestría', req: gcand.length, cand: gcand });   // los de la maestría que no son de un énfasis: siempre van
+    if (ocand.length) cats.push({ clave: 'opcion', t: 'Cursos de la maestría a elegir', req: Math.min(opide, ocand.length), cand: ocand });
+    if (dcand.length) cats.push({ clave: 'disciplinar', t: 'Cursos disciplinares', req: fijo ? fijo.cursos.length : (bloques.length ? Math.max(...bloques.map((b) => b.cursos.length)) : dcand.length), cand: dcand, fijo: !!fijo });
+    const pc = []; M.cursos.forEach((c, i) => { if (!c.escuela && !enO(c) && c.rels.some((r) => r.prog === id && r.rol === 'proyecto' && r.obligatorio)) pc.push({ i }); });
     if (pc.length) cats.push({ clave: 'proyecto', t: 'Proyectos', req: pc.length, cand: pc });
     const ec = []; M.cursos.forEach((c, i) => { if (!c.escuela && !c.progs.includes(id) && c.electivaProgs.has(id)) ec.push({ i }); });
     if (ec.length) cats.push({ clave: 'electivo', t: 'Electivo', req: 1, cand: ec });
@@ -2340,7 +2775,24 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   function combinacion(cats, azar) {
     const set = new Set(), rnd = (n) => (azar ? Math.floor(Math.random() * n) : 0);
     cats.forEach((cat) => {
-      if (cat.clave === 'disciplinar') { const subs = [...new Set(cat.cand.map((c) => c.sub))], sub = subs[rnd(subs.length)]; cat.cand.filter((c) => c.sub === sub).slice(0, cat.req).forEach((c) => set.add(c.i)); }
+      if (cat.clave === 'disciplinar') {
+        if (cat.fijo) cat.cand.slice(0, cat.req).forEach((c) => set.add(c.i));   // énfasis elegido: todos sus cursos
+        else if (!azar) { const sub = cat.cand[0].sub; cat.cand.filter((c) => c.sub === sub).slice(0, cat.req).forEach((c) => set.add(c.i)); }
+        else {
+          // al azar: mezcla cursos de varios énfasis sin completar ninguno (así no queda un título de énfasis)
+          const subs = [...new Set(cat.cand.map((c) => c.sub))], tam = (sub) => cat.cand.filter((c) => c.sub === sub).length;
+          let mejor = null;
+          for (let intento = 0; intento < 60; intento++) {
+            // un curso de cada énfasis primero; el resto, al azar entre los demás
+            const uno = subs.slice().sort(() => Math.random() - 0.5).map((sub) => { const q = cat.cand.filter((c) => c.sub === sub); return q[Math.floor(Math.random() * q.length)]; });
+            const barajado = uno.concat(cat.cand.filter((c) => !uno.includes(c)).sort(() => Math.random() - 0.5)).slice(0, cat.req);
+            mejor = barajado;
+            if (subs.length < 2 || !subs.some((sub) => barajado.filter((c) => c.sub === sub).length >= tam(sub))) break;
+          }
+          mejor.forEach((c) => set.add(c.i));
+        }
+      }
+      else if (cat.clave === 'general') cat.cand.forEach((c) => set.add(c.i));
       else if (cat.clave === 'proyecto') cat.cand.forEach((c) => set.add(c.i));
       else { const n = cat.cand.length, ini = rnd(n); const orden = cat.cand.map((_, k) => (ini + k) % n); if (azar) orden.sort(() => Math.random() - 0.5); orden.slice(0, cat.req).forEach((k) => set.add(cat.cand[k].i)); }
     });
@@ -2349,9 +2801,25 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   // solo con una maestría elegida en general y en la vista «Cursos»; la selección propia de la persona se conserva mientras siga en esa maestría
   function actualizarRuta() {
     const pr = S.maestriaSel && S.modelo.programaPorId.get(S.maestriaSel);
-    if (!(pr && pr.nivel === 'maestria' && !S.bloqueSel && !S.troncalesSel && S.capa === 'cursos')) { S.ruta = null; return; }
-    if (!S.ruta || S.ruta.id !== S.maestriaSel) { const cats = categoriasRuta(S.maestriaSel); S.ruta = { id: S.maestriaSel, cats, set: combinacion(cats, false) }; }
+    // una maestría SIN énfasis, elegida en Maestrías o en Cursos: se completan sus 12 cursos (los suyos, los troncales y el electivo si falta), como un énfasis
+    const sinEnfasis = !!pr && (S.capa === 'maestrias' || S.capa === 'cursos') && !S.bloqueSel && !S.trayLibre && !S.modelo.bloques.some((b) => b.maestriaId === pr.id && b.esEnfasis && b.cursos.length);
+    if (!(pr && pr.nivel === 'maestria' && !S.troncalesSel && (sinEnfasis || ((S.capa === 'cursos' || S.capa === 'enfasis' || S.capa === 'maestrias') && (S.bloqueSel || S.trayLibre))))) { S.ruta = null; return; }
+    const bid = S.bloqueSel || '';
+    // sin énfasis elegido: 12 cursos al azar (con los troncales) que no forman un énfasis, distintos cada vez que se abre la maestría (también las maestrías sin énfasis);
+    // con un énfasis elegido en el menú: los troncales más los cursos de ese énfasis
+    if (!S.ruta || S.ruta.id !== S.maestriaSel || S.ruta.bid !== bid) { const cats = categoriasRuta(S.maestriaSel, bid); S.ruta = { id: S.maestriaSel, bid, cats, sin: sinEnfasis, set: combinacion(cats, !bid) };
+      if (sinEnfasis) {   // si la combinación no llega a los 12 cursos: primero el electivo (de otra maestría) y luego otros cursos de la propia maestría
+        const M = S.modelo, N = (pr.ruta && pr.ruta.esperadoN) || 12, R = S.ruta.set;
+        const elec = cats.find((c) => c.clave === 'electivo');
+        if (elec && !elec.cand.some((x) => R.has(x.i))) { const x = elec.cand.find((q) => !R.has(q.i)); if (x) R.add(x.i); }
+        M.cursos.forEach((c, i) => { if (R.size < N && !c.escuela && c.progs.includes(pr.id) && !R.has(i)) R.add(i); });
+      }
+    }
   }
+  // el electivo de la combinación (el curso que viene de otra maestría): se acerca con los troncales y cambia de color como un arcoíris
+  const electivosRuta = () => { const r = new Set(); if (S.ruta) S.ruta.cats.forEach((c) => { if (c.clave === 'electivo') c.cand.forEach((x) => { if (S.ruta.set.has(x.i)) r.add(x.i); }); }); return r; };
+  const esElectivoRuta = (i) => !!(S.ruta && S.sel == null && S.ruta.set.has(i) && S.ruta.cats.some((c) => c.clave === 'electivo' && c.cand.some((x) => x.i === i)));
+  const arcoiris = (t, claro) => 'hsl(' + (Math.round(((t * 0.07) % 360) / 15) * 15) + ',90%,' + (claro ? 42 : 62) + '%)';   // pasos de 15°: pocos sprites distintos
   // luz de un punto: con una ruta a la vista, los cursos de la combinación brillan y el resto de la maestría queda tenue
   // Foco de hover: lo que señalas (un curso con su secuencia, o todos los cursos de un halo) queda con su luz y el resto se apaga.
   // S.hk sube y baja con suavidad (0..1); S.foco es el conjunto de cursos que se quedan encendidos.
@@ -2360,30 +2828,77 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     if (S.sel == null && S.pos && S.modelo) {
       if (S.hoverB && S.bur.get(S.hoverB.g.id) === S.hoverB) {
         clave = 'b:' + S.hoverB.g.id;
-        if (S.focoClave !== clave) { const gr = grupos(); set = new Set(); for (let i = 0; i < S.modelo.cursos.length; i++) if (gr.lista[gr.de[i]] === S.hoverB.g) set.add(i); }
+        if (S.focoClave !== clave) { const gr = grupos(); set = new Set(); for (let i = 0; i < S.modelo.cursos.length; i++) if (gr.lista[gr.de[i]] === S.hoverB.g || (S.capa === 'maestrias' && !S.hoverB.g.esc && S.modelo.cursos[i].escuela)) set.add(i); }
       } else if (S.hoverP) {
         // un elemento del panel Programas: se enciende lo suyo en la constelación
         clave = 'pn:' + S.hoverP;
         if (S.focoClave !== clave) {
           const k = S.hoverP, id = k.slice(2), M = S.modelo; set = new Set();
-          if (k[0] === 'p') { M.cursos.forEach((c, i) => { if (!c.escuela && c.progs.includes(id)) set.add(i); }); S.focoHalo = (h) => !h.g.esc && h.g.maestriaId === id; }
-          else if (k[0] === 'b') { const b = M.bloquePorId.get(id); if (b) b.cursos.forEach((cid) => { const j = M.porId.get(cid); if (j != null) set.add(j); }); S.focoHalo = (h) => h.g.id === 'b:' + id; }
+          if (k[0] === 'p') { M.cursos.forEach((c, i) => { if ((!c.escuela && c.progs.includes(id)) || (c.escuela && S.capa === 'maestrias')) set.add(i); }); S.focoHalo = (h) => (!h.g.esc && h.g.maestriaId === id) || (h.g.esc && S.capa === 'maestrias'); }
+          else if (k[0] === 'b') { const b = M.bloquePorId.get(id); if (b) b.cursos.forEach((cid) => { const j = M.porId.get(cid); if (j != null) set.add(j); }); S.focoHalo = (h) => h.g.id === 'b:' + id || (quieta() && !!b && h.g.id === 'p:' + b.maestriaId); }
           else { M.cursos.forEach((c, i) => { if (c.escuela) set.add(i); }); S.focoHalo = (h) => !!h.g.esc; }
         }
       } else if (S.hoverI != null) {
         clave = 'i:' + S.hoverI;
         if (S.focoClave !== clave) { const M = S.modelo, c = M.cursos[S.hoverI]; set = new Set([S.hoverI]); M.cursos.forEach((o, j) => { if (o.prereq.includes(c.id) || c.prereq.includes(o.id) || c.coreq.includes(o.id) || o.coreq.includes(c.id)) set.add(j); }); }
+      } else if (S.maestriaSel || S.bloqueSel || S.troncalesSel) {
+        // lo elegido (maestría o énfasis) se queda con la luz del hover, el resto apagado, y su círculo con su título
+        const M = S.modelo, rutaTxt = S.ruta ? [...S.ruta.set].join('.') : '';
+        clave = 's:' + S.maestriaSel + '|' + S.bloqueSel + '|' + S.troncalesSel + '|' + rutaTxt;
+        if (S.focoClave !== clave) {
+          set = new Set();
+          if (S.troncalesSel) M.cursos.forEach((c, i) => { if (c.escuela) set.add(i); });
+          else if (S.ruta && S.ruta.set.size) S.ruta.set.forEach((i) => set.add(i));
+          else if (S.bloqueSel) { const b = M.bloquePorId.get(S.bloqueSel); if (b) b.cursos.forEach((cid) => { const j = M.porId.get(cid); if (j != null) set.add(j); }); }
+          else M.cursos.forEach((c, i) => { if (S.nivel[i] === 2 || (c.escuela && S.capa === 'maestrias' && S.maestriaSel)) set.add(i); });
+          const mid = S.maestriaSel, bid = S.bloqueSel;
+          S.focoHalo = S.troncalesSel ? (h) => !!h.g.esc : (h) => (S.capa === 'especializados' && bid ? h.g.id === 'b:' + bid : (!h.g.esc && (h.g.maestriaId === mid)) || (h.g.esc && S.capa === 'maestrias' && !!mid));
+        }
       }
     }
-    if (clave && S.focoClave !== clave) { S.foco = set; S.focoClave = clave; S.focoTipo = clave[0]; S.focoB = clave[0] === 'b' ? S.hoverB : null; if (clave[0] !== 'p' || clave[1] !== 'n') S.focoHalo = null; }
+    if (clave && S.focoClave !== clave) { S.foco = set; S.focoClave = clave; S.focoTipo = clave[0]; S.focoB = clave[0] === 'b' ? S.hoverB : null; if ((clave[0] !== 'p' || clave[1] !== 'n') && clave[0] !== 's') S.focoHalo = null; }
     else if (!clave) S.focoClave = '';
     const meta = clave ? 1 : 0, d = meta - S.hk;
     if (Math.abs(d) > 0.01) { S.hk += d * (reducir ? 1 : meta ? 0.18 : 0.035); S.sucio = true; } else if (d) { S.hk = meta; S.sucio = true; if (!meta) { S.foco = null; S.focoB = null; S.focoHalo = null; } }
   }
-  const fFoco = (i) => (S.foco && S.hk > 0 && !S.foco.has(i) ? 1 - 0.74 * S.hk : 1);
-  const fHalo = (s) => (S.focoHalo && S.hk > 0 ? (S.focoHalo(s) ? 1 : 1 - 0.74 * S.hk) : S.focoB && S.hk > 0 ? (s === S.focoB ? 1 : 1 - 0.74 * S.hk) : 1);   // usa S.focoB (no hoverB) para que también se apague/encienda con transición al salir
-  const enCombinacion = (i) => !!(S.ruta && S.sel == null && S.capa === 'cursos' && S.ruta.set.has(i));
-  const luz = (i) => (S.ruta && S.sel == null && S.capa === 'cursos'
+  const apagado = () => (S.capa === 'cursos' ? (S.focoTipo === 's' ? 0.55 : 0.7) : 0.85);   // cuánto se apaga lo que no señalas (en Cursos algo menos: ahí ya hay muchas capas de luz)
+  const fFoco = (i) => (S.foco && S.hk > 0 && !S.foco.has(i) ? 1 - apagado() * S.hk : 1);
+  // las líneas (conexiones y estelas) también se apagan con el hover, salvo las que unen cursos señalados
+  // en Cursos, con una combinación a la vista (énfasis o trayectoria libre), las líneas quedan casi nulas
+  const fLin = (i, j) => (S.capa === 'cursos' && (S.ruta || (S.maestriaSel && !S.troncalesSel)) ? 0.2 : 1) * (S.foco && S.hk > 0 && !(S.foco.has(i) && (j == null || S.foco.has(j))) ? 1 - apagado() * S.hk : 1);
+  // Generales de una maestría con énfasis: los cursos de la maestría que no son de ningún énfasis y que ven todos. Funcionan como los troncales,
+  // pero dentro de la maestría: quedan al centro de sus énfasis y se conectan con línea al centro de cada uno (sin punto central).
+  function generalesPorMaestria() {
+    const M = S.modelo; if (M._gen) return M._gen;
+    const out = new Map();
+    M.maestrias.forEach((pr) => {
+      const reales = M.bloques.filter((b) => b.maestriaId === pr.id && !b.implicito && b.cursos.length), bls = reales.filter((b) => b.esEnfasis);
+      const unico = reales.length === 1;   // sin énfasis: un solo programa especializado (bloque único)
+      if (bls.length < 2 && !unico) return;
+      const gen = []; M.cursos.forEach((c, i) => { if (!c.escuela && c.progs[0] === pr.id && !c.bloquesReales.length && !c.rels.some((r) => r.rol === 'adicional_doctorado')) gen.push(i); });
+      if (gen.length) out.set(pr.id, { gen, unico, bloques: (unico ? reales : bls).map((b) => b.id) });
+    });
+    M._gen = out; return out;
+  }
+  // estelas de los generales al centro de cada énfasis de su maestría (solo en Maestrías y Cursos)
+  function lineasGenerales(cent) {
+    if ((S.capa !== 'maestrias' && S.capa !== 'cursos') || S.troncalesSel) return [];
+    const res = [];
+    generalesPorMaestria().forEach(({ gen, bloques, unico }, mid) => {
+      if (unico || (S.maestriaSel && S.maestriaSel !== mid)) return;   // con un solo programa no hay a dónde ir: los generales van al centro y el programa alrededor
+      bloques.forEach((bid, kb) => {
+        if (S.bloqueSel && S.bloqueSel !== bid) return;
+        const g = cent.bloques.get(bid); if (!g) return;
+        gen.forEach((i) => { if (S.sel != null && S.sel !== i) return; res.push({ i, k: kb + 1, x: g.sx, y: g.sy, pid: mid, fuerte: !!S.bloqueSel || S.sel === i, sel: !!S.maestriaSel && !S.trayLibre }); });
+      });
+    });
+    return res;
+  }
+  const hov = (i) => (S.foco && S.hk > 0 && S.foco.has(i) ? S.hk : 0);   // 0..1: cuánto está señalado este curso con el hover
+  const hoverBoost = (i) => (S.foco && S.hk > 0 && S.foco.has(i) ? 1 + (S.focoTipo === 's' && S.capa === 'maestrias' ? 0.05 : 0.35) * S.hk : 1);   // lo señalado se enciende un tris más
+  const fHalo = (s) => (S.focoHalo && S.hk > 0 ? (S.focoHalo(s) ? 1 : 1 - apagado() * S.hk) : S.focoB && S.hk > 0 ? (s === S.focoB || (S.capa === 'maestrias' && s.g.esc && !S.focoB.g.esc) ? 1 : 1 - apagado() * S.hk) : 1);   // usa S.focoB (no hoverB) para que también se apague/encienda con transición al salir
+  const enCombinacion = (i) => !!(S.ruta && S.sel == null && S.ruta.set.has(i));
+  const luz = (i) => (S.ruta && S.sel == null
     ? S.av[i] * (S.ruta.set.has(i) ? 1 : (S.nivel[i] === 2 ? 0.4 : Math.min(S.gN[i], 0.4)))
     : S.vN[i]);
   const importantes = () => {
@@ -2398,6 +2913,9 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   };
   // Estelas de los cursos troncales a cada maestría: siempre se ven donde haya troncales. Con algo elegido solo quedan las que le tocan:
   // las de la maestría elegida, todas si se eligen los troncales, o las del curso troncal elegido.
+  // la maestría que se señala o está elegida (para que la conexión de los troncales con ella se lea más fuerte)
+  const hayMaestriaResaltada = () => S.capa === 'maestrias' && S.hk > 0 && !!(S.maestriaSel || (S.hoverB && !S.hoverB.g.esc && S.hoverB.g.maestriaId) || (S.hoverP && S.hoverP[0] === 'p'));
+  const maestriaResaltada = (pr) => S.capa === 'maestrias' && S.hk > 0 && !!pr && (S.maestriaSel === pr.id || (S.hoverB && !S.hoverB.g.esc && S.hoverB.g.maestriaId === pr.id) || S.hoverP === 'p:' + pr.id);
   const lineaTroncal = (pr, elegido) => {
     if (S.sel != null) return elegido;
     if (S.bloqueSel) return false;
@@ -2407,7 +2925,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   // Con un curso seleccionado, las conexiones que no tienen que ver con él se desvanecen (S.fCon: 1 -> 0)
   // y reaparecen al deseleccionar. Relacionado = el curso elegido o los de su bloque (S.tB > 1).
   // Lo mismo si se enciende algo desde las convenciones (maestría, énfasis...): solo quedan las relaciones dentro de esa selección.
-  const relCon = (i) => (S.sel != null ? (i === S.sel || S.tB[i] > 1 || !!(S.relSel && S.relSel.has(i))) : S.nivel[i] === 2);
+  const relCon = (i) => (S.sel != null ? (i === S.sel || S.tB[i] > 1 || !!(S.relSel && S.relSel.has(i))) : (S.trayLibre && S.ruta ? S.ruta.set.has(i) : (S.nivel[i] === 2 || !!(S.ruta && S.ruta.set.has(i)))));   // en trayectoria libre solo cuentan los 12 elegidos (no todos los de la maestría)
   const fCon = (rel) => (rel ? 1 : S.fCon);
   const relDoc = (d) => (S.sel != null
     ? S.modelo.cursos[S.sel].progs.some((p) => p === d.id || p === d.maestriaBase)
@@ -2424,16 +2942,15 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     ctx.fillStyle = claro ? '#EFEEE8' : '#070707'; ctx.fillRect(0, 0, W, H);
     if (!M.cursos.length || !S.pos) return;
 
-    S.mostrarCon = S.capa === 'cursos' || !!S.bloqueSel || S.troncalesSel;   // conexiones (prerrequisitos, electivas, doctorado): siempre, donde aplican
+    S.mostrarCon = S.capa === 'cursos' || (!quieta() && !!S.bloqueSel) || S.troncalesSel;   // conexiones (prerrequisitos, electivas, doctorado): siempre, donde aplican
     actualizarAbre();
     proyectar(t);
     actualizarBurbujas();
+    // ya no hay zoom ni centrado automáticos en ninguna vista (solo el zoom manual de la persona)
     if (S.autoZoomAt && performance.now() >= S.autoZoomAt) {
-      S.autoZoomAt = 0;
-      if (S.centrarIdx) { centrarVistaEn(S.centrarIdx); S.centrarIdx = null; }   // solo se mueve el centro a lo elegido
-      else ajustarVista(S.autoZoomIdx, S.capa === 'cursos' ? 3.4 : 1.7, null, S.centroPropios);
+      S.autoZoomAt = 0; S.centrarIdx = null;
     }
-    if (S.autoZoomAt2 && performance.now() >= S.autoZoomAt2) { S.autoZoomAt2 = 0; if (S.autoZoomIdx.length) ajustarVista(S.autoZoomIdx, S.capa === 'cursos' ? 3.4 : 1.7, null, S.centroPropios); }
+    if (S.autoZoomAt2 && performance.now() >= S.autoZoomAt2) S.autoZoomAt2 = 0;
     const n = M.cursos.length, R = S.pos.R;
     S.etqLineas = [];
 
@@ -2445,7 +2962,8 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       S.vM[i] = S.gM[i] * S.av[i]; S.vB[i] = S.gB[i] * S.av[i]; S.vN[i] = S.gN[i] * S.av[i];
     }
 
-    const objCon = (S.sel != null || S.filtro.size > 0) ? 0 : 1;
+    // en Cursos, con una maestría o énfasis elegido, las conexiones de lo apagado quedan tenues (no desaparecen), a la par de sus puntos
+    const objCon = (S.sel != null || S.filtro.size > 0) ? (S.capa === 'cursos' ? (S.sel != null ? 0.14 : 0.55) : (S.capa === 'maestrias' || S.capa === 'especializados') && S.sel == null ? 1 : 0) : 1;
     S.fCon += (objCon - S.fCon) * 0.12;
     if (Math.abs(objCon - S.fCon) > 0.003) S.sucio = true; else S.fCon = objCon;
 
@@ -2504,7 +3022,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     const colEsc = colorEscuelaVivo();
     ctx.lineCap = 'round';
     M.cursos.forEach((c, i) => {
-      if (c.escuela) return;
+      if (c.escuela || (c.copiaTotal > 1 && c.progs.length === 1)) return;   // las copias de un mismo curso no llevan estela: una se vería unida a la otra
       c.progs.forEach((pid, k) => {
         const g = cent.get(pid); if (!g) return;
         const d = Math.hypot(S.pos.X[i] - g.cx, S.pos.Y[i] - g.cy, (S.pos.Z[i] - g.cz) * 0.6);
@@ -2516,7 +3034,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
         const off = (0.2 + sway) * L * (k % 2 ? -1 : 1);
         const qx = (x0 + x1) / 2 - dy / L * off, qy = (y0 + y1) / 2 + dx / L * off;
         const rgb = colorRgb(pr.color);
-        const a = Math.min(1, S.vM[i] * 0.9) * fCon(relCon(i)) * S.ab[i];
+        const a = Math.min(1, S.vM[i] * 0.9) * fCon(relCon(i)) * fLin(i) * S.ab[i];
         const gr = ctx.createLinearGradient(x0, y0, x1, y1);
         gr.addColorStop(0, 'rgba(' + rgb + ',' + (0.8 * a) + ')');
         gr.addColorStop(1, 'rgba(' + rgb + ',0)');
@@ -2585,10 +3103,13 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     // ---- relaciones siempre visibles (se atenúan con la selección)
     ctx.globalCompositeOperation = claro ? 'multiply' : 'lighter';
     (S.enlaces || []).forEach((e) => {
+      if (!MOSTRAR_LINEAS_CURSO_A_CURSO && (e.tipo === 'cadena' || e.tipo === 'correq')) return;   // sin prerrequisitos ni correquisitos; la malla de cada énfasis se queda
+      if (enlaceDeOtroEnfasis(e)) return;
+      if (!LINEAS_DE_CURSO && S.sel != null && !M.cursos[S.sel].escuela) return;
       if ((e.tipo === 'correq' || e.tipo === 'cadena') && !S.mostrarCon && e.a !== S.sel && e.b !== S.sel) return;   // «qué se cursa primero»
       const pr = M.programaPorId.get(e.prog);
       const rgb = colorRgb(pr ? pr.color : '#EFEEE8');
-      const vis = Math.min(S.vN[e.a], S.vN[e.b], 1) * fCon(relCon(e.a) && relCon(e.b));
+      const vis = Math.max(Math.min(S.vN[e.a], S.vN[e.b], 1), S.capa === 'cursos' && S.filtro.size > 0 && S.sel == null ? 0.45 : 0) * fCon(relCon(e.a) && relCon(e.b)) * fLin(e.a, e.b);
       const pa = Math.min(S.sp[e.a], S.sp[e.b]);
       const x0 = S.sx[e.a], y0 = S.sy[e.a], x1 = S.sx[e.b], y1 = S.sy[e.b];
       if (e.tipo === 'correq') {
@@ -2603,20 +3124,27 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       const alfa = (cadena ? 0.85 : 0.45) * vis * Math.min(1, pa + 0.1);
       const q = unir(x0, y0, x1, y1, rgb, alfa, cadena ? 1.6 : 1, e.a + e.b);
       // secuencia: prerrequisito = flecha del curso de origen al de destino
-      if (cadena && q) flechaN(q[0], q[1], x1, y1, rgb, alfa, TAM_PUNTO[M.cursos[e.b].tam] * Math.pow(S.zoom, 0.35) * S.sp[e.b]);
+      // (sin punta de flecha: los prerrequisitos se dibujan solo como línea)
     });
 
     // troncales de toda la escuela: conforman TODAS las maestrías, así que cada uno se une con línea continua al punto
     // central de cada una (el color de la línea es el de la maestría). Con una maestría encendida esa línea ya se dibuja abajo.
     M.cursos.forEach((c, i) => {
       if (!c.escuela) return;
-      const elegido = i === S.sel, vis = Math.min(S.vN[i], 1);
+      const elegido = i === S.sel, vis = Math.min(S.vN[i], 1) * fLin(i);
       M.maestrias.forEach((pr, k) => {
         if (!lineaTroncal(pr, elegido)) return;   // estelas de los cursos troncales a las maestrías que conforman
         const g = cent.get(pr.id); if (!g) return;
-        const alfa = (elegido ? 0.85 : 0.26) * vis * (S.hubClave ? 0.35 : 1);
-        unir(S.sx[i], S.sy[i], g.sx, g.sy, colorRgb(pr.color), alfa, elegido ? 1.3 : 0.9, i + k);
+        const fuerte = maestriaResaltada(pr), alfa = Math.min(1, elegido ? 0.85 : fuerte ? 0.3 + 1.0 * hov(i) : hayMaestriaResaltada() ? 0.2 : 0.2 + 0.62 * hov(i)) * vis * (S.hubClave && !fuerte ? 0.2 : 1);   // al pasar por encima de un troncal, sus conexiones se encienden
+        unir(S.sx[i], S.sy[i], g.sx, g.sy, colorRgb(pr.color), alfa, fuerte ? 2 : elegido || hov(i) > 0.5 ? 1.4 : 0.9, i + k);
       });
+    });
+
+    // generales de una maestría: estelas al centro de cada uno de sus énfasis (como los troncales con las maestrías)
+    lineasGenerales(cent).forEach((l) => {
+      const pr = M.programaPorId.get(l.pid); if (!pr) return;
+      const vis = Math.min(S.vN[l.i], 1) * fLin(l.i);
+      unir(S.sx[l.i], S.sy[l.i], l.x, l.y, colorRgb(pr.color), (l.fuerte ? 0.85 : (l.sel ? 0.5 : 0.26) + 0.62 * hov(l.i)) * vis, l.fuerte || hov(l.i) > 0.5 ? 1.4 : 0.9, l.i + l.k);
     });
 
     // constitución: línea continua de cada curso que conforma el programa encendido a su punto central
@@ -2626,13 +3154,13 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       const pr = k[0] === 'p' ? M.programaPorId.get(id) : M.programaPorId.get((M.bloquePorId.get(id) || {}).maestriaId);
       if (hub && pr) {
         const rgb = colorRgb(pr.color);
-        S.autoZoomIdx.forEach((i) => unir(S.sx[i], S.sy[i], hub.sx, hub.sy, rgb, 0.75 * Math.min(S.vN[i], 1) * fCon(relCon(i)), 1.2, i));
+        S.autoZoomIdx.filter((i) => !S.elecAtr.has(i) || i === S.sel).forEach((i) => unir(S.sx[i], S.sy[i], hub.sx, hub.sy, rgb, 0.4 * Math.min(S.vN[i], 1) * fCon(relCon(i)) * fLin(i), 1.2, i));
       }
     }
 
     // electivas: línea punteada del curso al PUNTO CENTRAL del programa, énfasis o especializado donde vale
     // (no a otros cursos). Cada línea dice a qué apunta cuando el curso está seleccionado.
-    if (S.sel != null) {   // las líneas de electiva solo salen al tocar un curso
+    if (LINEAS_DE_CURSO && S.sel != null) {   // (apagado) líneas de electiva del curso elegido
       M.cursos.forEach((c, i) => {
         if (!c.electivaDestinos.length) return;
         const elegido = i === S.sel;
@@ -2658,7 +3186,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     });
     if (S.hubClave && S.hubClave[0] === 'b') { const g = cent.bloques.get(S.hubClave.slice(2)); if (g) hubs.push({ g, pr: M.programaPorId.get((M.bloquePorId.get(S.hubClave.slice(2)) || {}).maestriaId), grande: true }); }
     hubs.forEach((h) => {
-      if (!h.pr) return;
+      if (!h.pr || !MOSTRAR_PUNTOS_CENTRALES) return;   // las líneas siguen convergiendo en el centro; solo no se dibuja el aro con punto
       const media = h.g.mem.reduce((sum, i) => sum + Math.min(S.vN[i], 1), 0) / h.g.mem.length;
       const a = Math.min(1, 0.18 + 0.7 * media + (h.grande ? 0.3 : 0));
       ctx.globalAlpha = a; ctx.strokeStyle = h.pr.color; ctx.fillStyle = h.pr.color; ctx.lineWidth = 1.3;
@@ -2669,7 +3197,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
 
     // ---- líneas de selección
     ctx.globalCompositeOperation = 'source-over';
-    if (S.sel != null && S.lineas.length) {
+    if (LINEAS_DE_CURSO && S.sel != null && S.lineas.length) {
       const a = S.sel;
       const rgbSel = colorRgb(claro ? '#070707' : '#EFEEE8');
       S.lineas.forEach((l) => unir(S.sx[a], S.sy[a], S.sx[l.b], S.sy[l.b], rgbSel, l.w * Math.min(S.vN[l.b], 1), 0.8, l.b));
@@ -2684,10 +3212,10 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       const c = M.cursos[i], p = S.sp[i];
       const base = TAM_PUNTO[c.tam] * Math.pow(S.zoom, 0.35);
       const r = base * Math.pow(p, 1.1) * (S.w < 560 ? 1.1 : 1);
-      const col = c.escuela ? colEsc : colorNodo((M.programaPorId.get(c.progs[0]) || { color: '#EFEEE8' }).color);
+      const col = esElectivoRuta(i) ? arcoiris(t, claro) : c.escuela ? colEsc : colorNodo((M.programaPorId.get(c.progs[0]) || { color: '#EFEEE8' }).color);
       const profundo = Math.max(0.55, Math.min(1.1, p));
       const parpadeo = tw ? 0.9 + 0.1 * Math.sin(t * 0.0009 + S.fase[i] * 3) : 1;
-      const a = Math.min(1, (0.14 + 0.86 * Math.min(luz(i), 1)) * profundo * parpadeo) * S.av[i] * fFoco(i);
+      const a = Math.min(1, (0.14 + 0.86 * Math.min(luz(i), 1)) * profundo * parpadeo * hoverBoost(i)) * S.av[i] * fFoco(i);
       // halo
       ctx.globalCompositeOperation = claro ? 'source-over' : 'lighter';
       ctx.globalAlpha = a * (claro ? 0.2 : 0.32) * Math.sqrt(kz);
@@ -2699,7 +3227,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       // los cursos de la combinación llevan un aro y un halo más fuerte: se leen de inmediato entre los tenues
       if (enCombinacion(i)) {
         ctx.globalAlpha = Math.min(1, S.av[i]);
-        ctx.strokeStyle = claro ? '#070707' : '#EFEEE8'; ctx.lineWidth = 2.2;
+        ctx.strokeStyle = col; ctx.lineWidth = 2.2;   // el aro lleva el color del curso (no blanco)
         ctx.beginPath(); ctx.arc(S.sx[i], S.sy[i], r + 5, 0, 6.2832); ctx.stroke();
         ctx.globalCompositeOperation = claro ? 'source-over' : 'lighter'; ctx.globalAlpha = 0.5 * Math.min(1, S.av[i]);
         const hh = r * 3.2; ctx.drawImage(sprite(col), S.sx[i] - hh, S.sy[i] - hh, hh * 2, hh * 2);
@@ -2716,7 +3244,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     const colTexto = claro ? '#070707' : '#EFEEE8', colFondo = claro ? '#EFEEE8' : '#070707';
     // intenta poner la etiqueta a la derecha o a la izquierda del punto, sin pisar otras ya dibujadas
     const etiquetar = (i, alfa, obligatoria, pref) => {
-      const nombre = M.cursos[i].nombre;
+      const nombre = nombreDe(i);
       let ancho = anchosEtiqueta.get(nombre);
       if (ancho == null) { ancho = ctx.measureText(nombre).width; anchosEtiqueta.set(nombre, ancho); }
       globoCurso(i, nombre, ancho, S.sx[i], S.sy[i], alfa, obligatoria, cajas, W, H, claro, i);
@@ -2745,9 +3273,9 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     // Pocos nombres a la vez: al elegir un curso salen el suyo y los de su bloque; el resto se lee al pasar el cursor
     if (S.sel != null) { /* con un curso elegido solo lleva nombre ese curso; sus relaciones se ven con líneas */ }
     // con un énfasis, un programa especializado o los troncales elegidos (pocos cursos) sí se leen todos sus nombres
-    else if (S.bloqueSel || S.troncalesSel) orden.slice().reverse().forEach((i) => { if (S.nivel[i] === 2 && S.ab[i] > 0.4) etiquetar(i, Math.min(1, S.vN[i]) * S.ab[i], false); });
-    else if (S.capa === 'cursos' && S.ruta) [...S.ruta.set].forEach((i) => etiquetar(i, 0.95 * S.ab[i], false));   // los de la combinación que da el título
-    else if (S.capa === 'cursos' && S.maestriaSel) importantes().forEach((i) => etiquetar(i, 0.9 * S.ab[i], false));   // los más conectados llevan nombre
+    else if (S.ruta) [...S.ruta.set].forEach((i) => etiquetar(i, 0.95 * S.ab[i], false));   // los de la combinación (los 12 cursos)
+    else if (S.bloqueSel || S.troncalesSel) orden.slice().reverse().forEach((i) => { if ((S.nivel[i] === 2 || enCombinacion(i)) && S.ab[i] > 0.4) etiquetar(i, Math.min(1, S.vN[i]) * S.ab[i], false); });
+    // una maestría sola en Cursos no lleva nombres: solo se iluminan sus cursos (el del cursor sí se lee)
     if (S.hoverI != null && S.sel == null && S.av[S.hoverI] > 0.5 && S.ab[S.hoverI] > 0.5) etiquetar(S.hoverI, 1, true);   // y el que tocas con el cursor
 
     // ---- marca de selección
@@ -2828,8 +3356,11 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     // uniones: mallas de bloque (finas), prerrequisitos (con flecha), correquisitos (doble línea) y electivas (punteadas)
     ctx.lineCap = 'round';
     (S.enlaces || []).forEach((e) => {
+      if (!MOSTRAR_LINEAS_CURSO_A_CURSO && (e.tipo === 'cadena' || e.tipo === 'correq')) return;   // sin prerrequisitos ni correquisitos; la malla de cada énfasis se queda
+      if (enlaceDeOtroEnfasis(e)) return;
+      if (!LINEAS_DE_CURSO && S.sel != null && !M.cursos[S.sel].escuela) return;
       if ((e.tipo === 'correq' || e.tipo === 'cadena') && !S.mostrarCon && e.a !== S.sel && e.b !== S.sel) return;   // «qué se cursa primero»
-      const vis = Math.min(S.vN[e.a], S.vN[e.b], 1) * fCon(relCon(e.a) && relCon(e.b));
+      const vis = Math.max(Math.min(S.vN[e.a], S.vN[e.b], 1), S.capa === 'cursos' && S.filtro.size > 0 && S.sel == null ? 0.45 : 0) * fCon(relCon(e.a) && relCon(e.b)) * fLin(e.a, e.b);
       const x0 = S.sx[e.a], y0 = S.sy[e.a], x1 = S.sx[e.b], y1 = S.sy[e.b];
       if (e.tipo === 'correq') {
         const alfaC = 0.85 * vis; if (alfaC < 0.03) return;
@@ -2843,27 +3374,32 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       if (alfa < 0.03) return;
       ctx.globalAlpha = alfa; ctx.lineWidth = cadena ? 1.3 : 0.8;
       const [qx, qy] = trazo(x0, y0, x1, y1, e.a + e.b, 0.12);
-      if (cadena) { const dxe = x1 - qx, dye = y1 - qy, Le = Math.hypot(dxe, dye) || 1; flecha(qx, qy, x1 - dxe / Le * 9, y1 - dye / Le * 9, 6); }
     });
     // troncales de toda la escuela: línea continua al punto central de cada maestría que conforman
     M.cursos.forEach((c, i) => {
       if (!c.escuela) return;
-      const elegido = i === S.sel, vis = Math.min(S.vN[i], 1);
+      const elegido = i === S.sel, vis = Math.min(S.vN[i], 1) * fLin(i);
       M.maestrias.forEach((pr, k) => {
         if (!lineaTroncal(pr, elegido)) return;   // estelas de los cursos troncales a las maestrías que conforman
         const g = cent.get(pr.id); if (!g) return;
-        ctx.lineWidth = elegido ? 1.2 : 0.8; ctx.globalAlpha = (elegido ? 0.9 : 0.4) * vis * (S.hubClave ? 0.35 : 1);
+        const fuerte = maestriaResaltada(pr); ctx.lineWidth = fuerte ? 1.9 : elegido || hov(i) > 0.5 ? 1.3 : 0.8; ctx.globalAlpha = Math.min(1, elegido ? 0.9 : fuerte ? 0.4 + 0.9 * hov(i) : hayMaestriaResaltada() ? 0.3 : 0.3 + 0.5 * hov(i)) * vis * (S.hubClave && !fuerte ? 0.2 : 1);
         trazo(S.sx[i], S.sy[i], g.sx, g.sy, i + k, 0.1);
       });
+    });
+    // generales de una maestría: estelas al centro de cada uno de sus énfasis
+    lineasGenerales(cent).forEach((l) => {
+      const vis = Math.min(S.vN[l.i], 1) * fLin(l.i);
+      ctx.lineWidth = l.fuerte || hov(l.i) > 0.5 ? 1.3 : 0.8; ctx.globalAlpha = (l.fuerte ? 0.9 : (l.sel ? 0.55 : 0.4) + 0.5 * hov(l.i)) * vis;
+      trazo(S.sx[l.i], S.sy[l.i], l.x, l.y, l.i + l.k, 0.1);
     });
     // constitución: línea continua de cada curso del programa encendido a su punto central
     const rotulosLinea = [];
     if (S.hubClave && S.lineasConstitucion) {
       const k = S.hubClave, hub = k[0] === 'b' ? cent.bloques.get(k.slice(2)) : cent.get(k.slice(2));
-      if (hub) { ctx.lineWidth = 1.1; S.autoZoomIdx.forEach((i) => { ctx.globalAlpha = 0.75 * Math.min(S.vN[i], 1) * fCon(relCon(i)); trazo(S.sx[i], S.sy[i], hub.sx, hub.sy, i, 0.1); }); }
+      if (hub) { ctx.lineWidth = 1.1; S.autoZoomIdx.filter((i) => !S.elecAtr.has(i) || i === S.sel).forEach((i) => { ctx.globalAlpha = 0.4 * Math.min(S.vN[i], 1) * fCon(relCon(i)) * fLin(i); trazo(S.sx[i], S.sy[i], hub.sx, hub.sy, i, 0.1); }); }
     }
     // electivas: línea punteada al PUNTO CENTRAL del destino; la del curso seleccionado dice a qué apunta
-    if (S.sel != null) {   // las líneas de electiva solo salen al tocar un curso
+    if (LINEAS_DE_CURSO && S.sel != null) {   // (apagado) líneas de electiva del curso elegido
       ctx.setLineDash([1, 4]);
       M.cursos.forEach((c, i) => {
         if (!c.electivaDestinos.length) return;
@@ -2882,12 +3418,12 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     // cursos obligatorios en dos maestrías: línea punteada con flecha hacia el grupo que les queda lejos
     ctx.setLineDash([3, 4]); ctx.lineWidth = 1;
     M.cursos.forEach((c, i) => {
-      if (c.escuela) return;
+      if (c.escuela || (c.copiaTotal > 1 && c.progs.length === 1)) return;   // las copias de un mismo curso no llevan estela: una se vería unida a la otra
       c.progs.forEach((pid, k) => {
         const g = cent.get(pid); if (!g) return;
         const d = Math.hypot(S.pos.X[i] - g.cx, S.pos.Y[i] - g.cy, (S.pos.Z[i] - g.cz) * 0.6);
         if (d <= g.dm * 1.6 + 12) return;
-        ctx.globalAlpha = Math.min(1, S.vN[i]) * 0.8 * fCon(relCon(i));
+        ctx.globalAlpha = Math.min(1, S.vN[i]) * 0.8 * fCon(relCon(i)) * fLin(i);
         const [qx, qy] = trazo(S.sx[i], S.sy[i], g.sx, g.sy, i + k, 0.2);
         ctx.setLineDash([]); flecha(qx, qy, g.sx, g.sy, 7); ctx.setLineDash([3, 4]);
       });
@@ -2903,7 +3439,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     });
     ctx.setLineDash([]);
     // líneas de la selección
-    if (S.sel != null && S.lineas.length) {
+    if (LINEAS_DE_CURSO && S.sel != null && S.lineas.length) {
       ctx.lineWidth = 0.9;
       S.lineas.forEach((l) => { ctx.globalAlpha = Math.min(1, l.w * 1.4) * Math.min(S.vN[l.b], 1); trazo(S.sx[S.sel], S.sy[S.sel], S.sx[l.b], S.sy[l.b], l.b, 0.1); });
     }
@@ -2911,13 +3447,14 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     // puntos centrales: aro con punto en el centro de cada maestría (y del énfasis / programa encendido)
     ctx.lineWidth = 1.1; ctx.setLineDash([]);
     cent.forEach((g, pid) => {
+      if (!MOSTRAR_PUNTOS_CENTRALES) return;
       const media = g.mem.reduce((sum, i) => sum + Math.min(S.vN[i], 1), 0) / g.mem.length, grande = S.hubClave === 'p:' + pid;
       ctx.globalAlpha = Math.min(1, 0.2 + 0.7 * media + (grande ? 0.3 : 0));
       const r = grande ? 7.5 : 4.5;
       ctx.fillStyle = papel; ctx.beginPath(); ctx.arc(g.sx, g.sy, r, 0, 6.2832); ctx.fill(); ctx.stroke();
       ctx.fillStyle = tinta; ctx.beginPath(); ctx.arc(g.sx, g.sy, 1.5, 0, 6.2832); ctx.fill();
     });
-    if (S.sel != null) M.cursos[S.sel].electivaDestinos.forEach((d) => {
+    if (MOSTRAR_PUNTOS_CENTRALES && S.sel != null) M.cursos[S.sel].electivaDestinos.forEach((d) => {
       if (d.tipo !== 'bloque') return;
       const g = cent.bloques.get(d.id); if (!g) return;
       ctx.globalAlpha = 1; ctx.fillStyle = papel; ctx.beginPath(); ctx.arc(g.sx, g.sy, 7, 0, 6.2832); ctx.fill(); ctx.stroke();
@@ -2931,9 +3468,10 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       if (S.av[i] < 0.01) return;
       const c = M.cursos[i], p = S.sp[i];
       const r = TAM_PUNTO[c.tam] * Math.pow(S.zoom, 0.35) * Math.pow(p, 1.1) * (S.w < 560 ? 1.1 : 1);
-      const a = Math.min(1, (0.22 + 0.78 * Math.min(luz(i), 1)) * Math.max(0.6, Math.min(1.1, p))) * S.av[i] * fFoco(i);
+      const a = Math.min(1, (0.22 + 0.78 * Math.min(luz(i), 1)) * Math.max(0.6, Math.min(1.1, p)) * hoverBoost(i)) * S.av[i] * fFoco(i);
       const x = S.sx[i], y = S.sy[i];
       ctx.globalAlpha = a;
+      const arco = esElectivoRuta(i); if (arco) ctx.fillStyle = arcoiris(t, claro);
       if (c.tam === 3) {
         ctx.fillStyle = papel; ctx.lineWidth = 1.3;
         ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.fill(); ctx.stroke();
@@ -2942,6 +3480,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       } else {
         ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.fill();
       }
+      if (arco) ctx.fillStyle = tinta;
       if (enCombinacion(i)) { ctx.globalAlpha = Math.min(1, S.av[i]); ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(x, y, r + 5, 0, 6.2832); ctx.stroke(); }
     });
 
@@ -2955,7 +3494,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     };
     activos.forEach((a) => rotular(a.nombre, a.x, a.y, 1, true, true));
     rotulosLinea.forEach((e) => rotular(e.texto, e.x, e.y, 1, true, true));
-    if (S.sel != null) rotular(M.cursos[S.sel].nombre, S.sx[S.sel], S.sy[S.sel], 1, true, false, null, S.sel);
+    if (S.sel != null) rotular(nombreDe(S.sel), S.sx[S.sel], S.sy[S.sel], 1, true, false, null, S.sel);
     // los troncales de toda la escuela solo llevan nombre al seleccionarlos o al encender una maestría
     const troncales = []; let tcx = 0, tcy = 0;
     M.cursos.forEach((c, i) => { if (c.escuela) { troncales.push(i); tcx += S.sx[i]; tcy += S.sy[i]; } });
@@ -2965,13 +3504,12 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       const alfa = Math.min(1, Math.min(S.vN[i], 1) * 1.6) * S.ab[i];
       if (alfa < 0.08) return;
       const dx = S.sx[i] - tcx, dy = S.sy[i] - tcy, L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L;
-      rotular(M.cursos[i].nombre, S.sx[i], S.sy[i], alfa, false, false, (ancho) => [S.sx[i] + ux * 13 - (ux < 0 ? ancho : 0), S.sy[i] + uy * 13]);
+      rotular(nombreDe(i), S.sx[i], S.sy[i], alfa, false, false, (ancho) => [S.sx[i] + ux * 13 - (ux < 0 ? ancho : 0), S.sy[i] + uy * 13]);
     });
     if (S.sel != null) { /* solo el nombre del curso elegido */ }
-    else if (S.bloqueSel || S.troncalesSel) orden.slice().reverse().forEach((i) => { if (S.nivel[i] === 2 && S.ab[i] > 0.4) rotular(M.cursos[i].nombre, S.sx[i], S.sy[i], Math.min(1, S.vN[i]) * S.ab[i], false, false, null, i); });
-    else if (S.capa === 'cursos' && S.ruta) [...S.ruta.set].forEach((i) => rotular(M.cursos[i].nombre, S.sx[i], S.sy[i], 0.95 * S.ab[i], false, false, null, i));
-    else if (S.capa === 'cursos' && S.maestriaSel) importantes().forEach((i) => rotular(M.cursos[i].nombre, S.sx[i], S.sy[i], 0.9 * S.ab[i], false, false, null, i));
-    if (S.hoverI != null && S.sel == null && S.av[S.hoverI] > 0.5 && S.ab[S.hoverI] > 0.5) rotular(M.cursos[S.hoverI].nombre, S.sx[S.hoverI], S.sy[S.hoverI], 1, true, false, null, S.hoverI);
+    else if (S.ruta) [...S.ruta.set].forEach((i) => rotular(nombreDe(i), S.sx[i], S.sy[i], 0.95 * S.ab[i], false, false, null, i));
+    else if (S.bloqueSel || S.troncalesSel) orden.slice().reverse().forEach((i) => { if ((S.nivel[i] === 2 || enCombinacion(i)) && S.ab[i] > 0.4) rotular(nombreDe(i), S.sx[i], S.sy[i], Math.min(1, S.vN[i]) * S.ab[i], false, false, null, i); });
+    if (S.hoverI != null && S.sel == null && S.av[S.hoverI] > 0.5 && S.ab[S.hoverI] > 0.5) rotular(nombreDe(S.hoverI), S.sx[S.hoverI], S.sy[S.hoverI], 1, true, false, null, S.hoverI);
     ctx.strokeStyle = tinta;
     if (S.sel != null) {
       const i = S.sel;
@@ -2996,14 +3534,24 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   // Título abajo a la derecha: lo elegido (o «Escuela de posgrados») y, si hay un curso, su ficha va en el panel de la derecha
   function actualizarTitulo() {
     const M = S.modelo; if (!M) return;
-    const panel = $('panel'), quiere = S.sel != null || !!S.ruta;   // la ficha de un curso o la combinación para titularse de la maestría
+    const panel = $('panel'), quiere = S.sel != null || !!S.ruta || !!S.maestriaSel || !!S.bloqueSel || S.troncalesSel || S.capa === 'escuela';   // la ficha de un curso o la combinación para titularse de la maestría
     if (panel.hidden === quiere) panel.hidden = !quiere;
-    const clave = [S.sel, S.maestriaSel, S.bloqueSel, S.troncalesSel, !!S.ruta].join('|');
+    document.body.classList.toggle('vista-escuela', S.capa === 'escuela');
+    {   // el botón de la vista activa toma el color de la maestría elegida (el color significa algo); sin maestría queda en blanco y negro
+      const idm = S.maestriaSel || (S.bloqueSel && (M.bloquePorId.get(S.bloqueSel) || {}).maestriaId), pr = idm && M.programaPorId.get(idm), st = document.body.style;
+      const cs = S.sel != null ? M.cursos[S.sel] : null, prc = cs && !cs.escuela && cs.progs.length ? M.programaPorId.get(cs.progs[0]) : null;   // un curso elegido: el color de su programa (o el de los troncales)
+      const colSel = pr ? pr.color : prc ? prc.color : null;   // troncales: sin color propio (es el de la escuela), queda el azul de base
+      if (colSel) {
+        const [r, g, b] = colorRgb(colSel);
+        st.setProperty('--color-sel', colSel); st.setProperty('--color-sel-texto', 0.299 * r + 0.587 * g + 0.114 * b > 140 ? '#070707' : '#EFEEE8');
+      } else { st.removeProperty('--color-sel'); st.removeProperty('--color-sel-texto'); }
+    }   // «Nuestra escuela» tiene su propio diseño de panel
+    const clave = [S.sel, S.maestriaSel, S.bloqueSel, S.troncalesSel, !!S.ruta, S.capa === 'escuela', S.trayLibre].join('|');
     if (clave === S.tituloClave) return;
     S.tituloClave = clave;
     let t = 'Escuela de posgrados', st = 'Facultad de Artes y Humanidades';
     if (quiere) { t = ''; st = ''; }
-    else if (S.troncalesSel) { t = 'Cursos obligatorios'; st = 'Todas las maestrías'; }
+    else if (S.troncalesSel) { t = 'Cursos troncales'; st = 'Todas las maestrías'; }
     else if (S.bloqueSel && M.bloquePorId.get(S.bloqueSel)) {
       const b = M.bloquePorId.get(S.bloqueSel), pr = M.programaPorId.get(b.maestriaId);
       t = (S.capa === 'especializados' ? 'Programa especializado en ' : b.esEnfasis ? 'Énfasis en ' : '') + b.nombre; st = pr ? pr.nombre : '';
@@ -3047,7 +3595,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     if (Math.abs(dif) > 0.002) { S.profundidad += reducir ? dif : dif * 0.07; S.sucio = true; }
     else if (S.profundidad !== S.objetivoProf) { S.profundidad = S.objetivoProf; S.sucio = true; }
     // en 2D (profundidad ~0) no hay nada que animar: solo se redibuja cuando algo cambia
-    const anima = S.vaiven && !reducir && S.modelo && S.modelo.cursos.length && S.profundidad > 0.02;
+    const anima = (S.vaiven && !reducir && S.modelo && S.modelo.cursos.length && S.profundidad > 0.02) || (!reducir && S.ruta && S.sel == null && electivosRuta().size > 0);   // el arcoíris del electivo se redibuja siempre
     if (S.pos && (S.sucio || anima)) {
       // se limpia ANTES de pintar: pintar() marca «sucio» mientras algo sigue animándose (apertura, burbujas, mezcla de niveles);
       // limpiarlo después lo borraba y, en 2D (sin vaivén que mantenga el bucle vivo), la animación se congelaba a medias
@@ -3064,6 +3612,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     S.panXT = Math.max(-m, Math.min(m, S.panXT)); S.panYT = Math.max(-m, Math.min(m, S.panYT));
   }
   function zoomHacia(factor, px, py) {
+    if (S.capa === 'escuela') return;   // sin zoom en «Nuestra escuela»
     S.kZoom = 0.22;
     const z0 = S.zoomT, z1 = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z0 * factor));
     if (z1 === z0) return;
@@ -3128,7 +3677,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   });
   lienzo.addEventListener('pointermove', (e) => {
     if (activos.has(e.pointerId)) activos.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pellizco && activos.size >= 2) {
+    if (pellizco && activos.size >= 2 && S.capa !== 'escuela') {
       const [a, b] = [...activos.values()];
       const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
       const r = lienzo.getBoundingClientRect();
@@ -3161,7 +3710,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     soltar(e);
     const p = puntero; puntero = null;
     if (p && performance.now() - p.t > 90) { S.velX = 0; S.velY = 0; }
-    if (!p || p.mov || !S.pos) return;
+    if (!p || p.mov || !S.pos || S.capa === 'escuela') return;
     const r = lienzo.getBoundingClientRect();
     const px = e.clientX - r.left, py = e.clientY - r.top;
     const radio = p.tipo === 'touch' ? 26 : 15;
@@ -3181,7 +3730,8 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       if (bur && bur.g.esc) { seleccionarTroncales(); return; }
       // la parte de una maestría que no pertenece a ningún énfasis («general»): con la maestría ya elegida, lleva a la visualización de cursos
       if (bur && bur.g.id.startsWith('g:')) {
-        if (S.maestriaSel === bur.g.maestriaId) { const vc = S.volverCapa; fijarCapa('cursos'); S.volverCapa = vc; }
+        if (quieta()) seleccionarMaestria(bur.g.maestriaId);
+        else if (S.maestriaSel === bur.g.maestriaId) { const vc = S.volverCapa; fijarCapa('cursos', true); S.volverCapa = vc; }
         else seleccionarMaestria(bur.g.maestriaId);
         return;
       }
@@ -3192,18 +3742,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     if (mejor == null && S.sel == null && (S.maestriaSel || S.bloqueSel || S.troncalesSel)) { volverATodas(); return; }
     const nuevo = mejor === S.sel ? null : mejor;
     seleccionar(nuevo);
-    if (nuevo == null) { if (!S.filtro.size) { S.kZoom = 0.04; S.zoomT = 1; S.panXT = 0; S.panYT = 0; S.sucio = true; } }
-    else { // acerca el curso, su bloque, su secuencia y los programas donde es electivo
-      const Mo = S.modelo, c = Mo.cursos[nuevo], ver = new Set([nuevo]);
-      c.bloquesReales.forEach((bid) => { const b = Mo.bloquePorId.get(bid); if (b) b.cursos.forEach((id) => ver.add(Mo.porId.get(id))); });
-      c.electivaDestinos.forEach((d) => {
-        if (d.tipo === 'bloque') { const b = Mo.bloquePorId.get(d.id); if (b) b.cursos.forEach((id) => ver.add(Mo.porId.get(id))); }
-        else Mo.cursos.forEach((o, j) => { if (!o.escuela && o.progs.includes(d.id)) ver.add(j); });
-      });
-      Mo.cursos.forEach((o, j) => { if (o.prereq.includes(c.id) || c.prereq.includes(o.id) || c.coreq.includes(o.id)) ver.add(j); });
-      ver.delete(undefined);
-      if (ver.size >= 2) ajustarVista([...ver], 3.4, nuevo);
-    }
+    if (nuevo == null) { if (!S.filtro.size) vistaACero(); }
   });
   lienzo.addEventListener('contextmenu', (e) => e.preventDefault());
   lienzo.addEventListener('pointercancel', (e) => { soltar(e); puntero = null; ocultarTip(); });
@@ -3215,7 +3754,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
   // Al pasar el cursor solo se lee el nombre del curso (se dibuja en el lienzo, ver S.hoverI); el resto de la información está en el detalle
   function mostrarTip(i) { tipCurso = i; }
   lienzo.addEventListener('pointermove', (e) => {
-    if (e.pointerType === 'touch' || (puntero && puntero.mov) || !S.pos) { ocultarTip(); return; }
+    if (e.pointerType === 'touch' || (puntero && puntero.mov) || !S.pos || S.capa === 'escuela') { ocultarTip(); return; }
     const r = lienzo.getBoundingClientRect();
     const px = e.clientX - r.left, py = e.clientY - r.top;
     lienzo.style.cursor = (S.capa !== 'cursos' && burbujaEn(px, py)) || nombreEn(px, py) != null ? 'pointer' : '';
