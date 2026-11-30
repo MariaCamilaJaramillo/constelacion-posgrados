@@ -1220,7 +1220,7 @@ function simular(M, modo) {
   const MOSTRAR_CONVENCIONES_LINEAS = false;
   const MOSTRAR_LINEAS_CURSO_A_CURSO = false;
   const MOSTRAR_PUNTOS_CENTRALES = false;   // el aro con punto en el centro de cada maestría/énfasis no se dibuja (las líneas siguen llegando ahí)
-  const TAM_PUNTO = { 3: 11, 2: 8.8, 1: 3.4 };   // un poco más grandes que el original (10 / 8 / 3)
+  const TAM_PUNTO = { 3: 11, 2: 6, 1: 6 };   // un poco más grandes que el original (10 / 8 / 3)
   const TAM_TEXTO = { 3: 'Toda la escuela', 2: 'General de la maestría', 1: 'Específico de un énfasis o especializado' };
 
   const S = {
@@ -2088,10 +2088,30 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     }
     P.R = a.R + (b.R - a.R) * k;
   }
+  // Todas las maestrías (y doctorados) se ven del mismo tamaño, tengan pocos o muchos cursos: la nube de cada una se escala
+  // alrededor de su centro hasta que su radio (el 90 % más cercano) iguala al de la maestría mediana.
+  function igualarTamanosMaestrias() {
+    if (S.capaBurbuja !== 'maestrias') return;
+    const P = S.pos, info = [];
+    grupos().lista.forEach((g) => {
+      if (g.esc || g.mem.length < 2) return;
+      let cx = 0, cy = 0, cz = 0; g.mem.forEach((i) => { cx += P.X[i]; cy += P.Y[i]; cz += P.Z[i]; });
+      const m = g.mem.length; cx /= m; cy /= m; cz /= m;
+      const ds = g.mem.map((i) => Math.hypot(P.X[i] - cx, P.Y[i] - cy)).sort((a, b) => a - b);
+      info.push({ g, cx, cy, cz, md: ds[Math.min(m - 1, Math.floor(m * 0.9))] || 1 });
+    });
+    if (info.length < 2) return;
+    const orden = info.map((o) => o.md).sort((a, b) => a - b), objetivo = orden[Math.floor(orden.length / 2)];
+    info.forEach((o) => {
+      const f = Math.max(0.45, Math.min(2.2, objetivo / o.md));
+      o.g.mem.forEach((i) => { P.X[i] = o.cx + (P.X[i] - o.cx) * f; P.Y[i] = o.cy + (P.Y[i] - o.cy) * f; P.Z[i] = o.cz + (P.Z[i] - o.cz) * f; });
+    });
+  }
   function proyectar(t) {
     const P = S.pos, n = S.modelo.cursos.length;
     const d = S.profundidad;
     mezclarPos(d);
+    igualarTamanosMaestrias();
     // al apagar el filtro se sigue usando el último grupo hasta que los cursos terminan de regresar
     const miembros = S.hubMiembros.length ? S.hubMiembros : (S.hubRecuerdo || []);
     if (miembros.length) {
@@ -2127,9 +2147,12 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
         if (!mem.length) return;
         const todos = gen.concat(mem); let cx = 0, cy = 0, cz = 0; todos.forEach((j) => { cx += P.X[j]; cy += P.Y[j]; cz += P.Z[j]; }); cx /= todos.length; cy /= todos.length; cz /= todos.length;
         const md = mem.reduce((a, j) => a + Math.hypot(P.X[j] - cx, P.Y[j] - cy), 0) / mem.length, rg = Math.max(10, md * 0.3), anillo = Math.max(rg * 2.6, md * 1.5);
-        gen.forEach((i, k) => { const ang = (k / gen.length) * 6.2832 + 0.6, rr = rg * (k % 2 ? 0.55 : 0.9); P.X[i] = cx + Math.cos(ang) * rr; P.Y[i] = cy + Math.sin(ang) * rr; P.Z[i] = cz; });
+        // los generales NO van al centro del programa especializado: forman un grupo aparte, al lado (hacia afuera del conjunto), separados de sus cursos
+        const D = anillo + rg * 2.2, ol = Math.hypot(cx, cy) || 1, ux = cx / ol, uy = cy / ol;
+        const gx = cx + ux * D * 0.7, gy = cy + uy * D * 0.7, rx = cx - ux * D * 0.3, ry = cy - uy * D * 0.3;
+        gen.forEach((i, k) => { const ang = (k / gen.length) * 6.2832 + 0.6, rr = rg * (k % 2 ? 0.55 : 0.9); P.X[i] = gx + Math.cos(ang) * rr; P.Y[i] = gy + Math.sin(ang) * rr; P.Z[i] = cz; });
         const orden = mem.slice().sort((a, c2) => Math.atan2(P.Y[a] - cy, P.X[a] - cx) - Math.atan2(P.Y[c2] - cy, P.X[c2] - cx)), a0 = Math.atan2(P.Y[orden[0]] - cy, P.X[orden[0]] - cx);
-        orden.forEach((j, k) => { const ang = a0 + (6.2832 * k) / orden.length; P.X[j] = cx + Math.cos(ang) * anillo; P.Y[j] = cy + Math.sin(ang) * anillo; P.Z[j] = cz; });
+        orden.forEach((j, k) => { const ang = a0 + (6.2832 * k) / orden.length; P.X[j] = rx + Math.cos(ang) * anillo; P.Y[j] = ry + Math.sin(ang) * anillo; P.Z[j] = cz; });
         return;
       }
       const cs = [];
@@ -2318,11 +2341,11 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     S.sx0.set(S.sx); S.sy0.set(S.sy);
     const sx = new Float32Array(L.length), sy = new Float32Array(L.length), c = new Int32Array(L.length);
     for (let i = 0; i < n; i++) { const g = gr.de[i]; sx[g] += S.sx0[i]; sy[g] += S.sy0[i]; c[g]++; }
-    const px = new Float32Array(L.length), py = new Float32Array(L.length);
+    const px = new Float32Array(L.length), py = new Float32Array(L.length), fg = new Float32Array(L.length);
     for (let g = 0; g < L.length; g++) {
       S.gcx[g] = c[g] ? sx[g] / c[g] : 0; S.gcy[g] = c[g] ? sy[g] / c[g] : 0;
       const b = S.bur.get(L[g].id);   // el grupo se junta alrededor del centro de su halo (el animado), así lo uno contiene a lo otro
-      px[g] = b ? b.x : S.gcx[g]; py[g] = b ? b.y : S.gcy[g];
+      px[g] = b ? b.x : S.gcx[g]; py[g] = b ? b.y : S.gcy[g]; fg[g] = (b && b.fp) || 1;
     }
     const cm = COMPACTO(), mezcla = S.blendHasta > performance.now() && S.pfOk;
     const ge = quieta() ? L.findIndex((q) => q.esc) : -1, eset = S.elecAtr.size ? S.elecAtr : (S.elecUlt || S.elecAtr);
@@ -2340,7 +2363,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     for (let i = 0; i < n; i++) {
       const e = S.ab[i], g = gr.de[i];
       if (e < 0.999) {
-        const k = e * e * (3 - 2 * e), f = cm + (1 - cm) * k;
+        const k = e * e * (3 - 2 * e), f = cm * fg[g] + (1 - cm * fg[g]) * k;
         S.sx[i] = px[g] + (S.sx0[i] - S.gcx[g]) * f; S.sy[i] = py[g] + (S.sy0[i] - S.gcy[g]) * f;
       }
       // en Maestrías el electivo de la combinación viaja con los troncales, junto a la maestría, y regresa a su círculo al soltar la selección
@@ -2435,6 +2458,13 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       const foco = Math.max(900, S.pos.R * 2.4), pz = Math.max(0.92, Math.min(1.08, foco / (foco + zEff)));
       return { g, k, abierta, r, a, x: S.gcx[k], y: S.gcy[k], fijo: abierta, ancla: false, z: zEff, pz };
     });
+    // En Maestrías todos los círculos de programa miden lo mismo (el radio mediano), tengan los cursos que tengan; los puntos de
+    // cada uno se abren o se juntan (fp) para llenar ese círculo. El de los troncales conserva su tamaño propio.
+    if (nivel === 'maestrias') {
+      const iguales = P.filter((o) => !o.g.esc && o.g.maestriaId && !o.abierta);
+      const orden = iguales.map((o) => o.r).sort((a, b) => a - b), comun = orden[Math.floor(orden.length / 2)];
+      iguales.forEach((o) => { o.fp = Math.max(0.4, Math.min(2.5, (comun - 26) / Math.max(1, o.r - 26))); o.r = comun; o.pz = 1; });
+    }
     // Las burbujas van donde están sus puntos: siguen al zoom y al centrado en lo elegido. Sin nada elegido ni zoom, «Cursos troncales»
     // queda en el centro de la pantalla (así lo deja el centrado de los puntos) y lo demás a su alrededor.
     const C = centroLibre();
@@ -2502,6 +2532,9 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
       }
       s.g = o.g; s.abierta = o.abierta; s.z = o.z;
       s.pz = s.pz == null ? o.pz : s.pz + (o.pz - s.pz) * 0.2;
+      const fp = o.fp || 1;
+      s.fp = s.fp == null ? fp : s.fp + (fp - s.fp) * ke;
+      if (Math.abs(fp - s.fp) > 0.004) S.sucio = true;
       const dx = o.x - s.x, dy = o.y - s.y, dr = o.r - s.r, da = o.a - s.a;
       s.x += dx * ke; s.y += dy * ke; s.r += dr * ke; s.a += da * ke;
       if (Math.abs(dx) + Math.abs(dy) + Math.abs(dr) > 0.4 || Math.abs(da) > 0.004) S.sucio = true; else { s.x = o.x; s.y = o.y; s.r = o.r; s.a = o.a; }
@@ -2635,9 +2668,11 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
         ctx.setLineDash([2, 6]); ctx.strokeStyle = tinta; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(s.x, s.y, rr, 0, 6.2832); ctx.stroke(); ctx.setLineDash([]);
       } else {
         const g = ctx.createRadialGradient(s.x, s.y, rr * 0.1, s.x, s.y, rr);
-        g.addColorStop(0, rgba(claro ? 0.3 : 0.46)); g.addColorStop(0.62, rgba(claro ? 0.2 : 0.29)); g.addColorStop(1, rgba(0));
+        // brillo del halo (br) y refuerzo al señalarlo (brH): los programas van más suaves que los troncales
+        const br = s.g.esc ? 1 : 0.75, brH = s.g.esc ? 0.45 : 0.25;
+        g.addColorStop(0, rgba((claro ? 0.3 : 0.46) * br)); g.addColorStop(0.62, rgba((claro ? 0.2 : 0.29) * br)); g.addColorStop(1, rgba(0));
         ctx.fillStyle = g; ctx.beginPath(); ctx.arc(s.x, s.y, rr, 0, 6.2832); ctx.fill();
-        if ((s === S.focoB || (S.capa === 'maestrias' && s.g.esc && S.focoB && !S.focoB.g.esc) || (S.focoHalo && S.focoHalo(s))) && S.hk > 0) { ctx.globalAlpha = s.al * 0.45 * S.hk; ctx.fill(); ctx.globalAlpha = s.al; }   // el halo señalado se enciende un poco más
+        if ((s === S.focoB || (S.capa === 'maestrias' && s.g.esc && S.focoB && !S.focoB.g.esc) || (S.focoHalo && S.focoHalo(s))) && S.hk > 0) { ctx.globalAlpha = s.al * brH * S.hk; ctx.fill(); ctx.globalAlpha = s.al; }   // el halo señalado se enciende un poco más
         ctx.setLineDash([2, 6]); ctx.strokeStyle = rgba(0.6); ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(s.x, s.y, rr * 0.96, 0, 6.2832); ctx.stroke(); ctx.setLineDash([]);
       }
       if (S.capa === 'especializados' && s.g.ring) { ctx.strokeStyle = tinta; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(s.x, s.y, rr + 4, 0, 6.2832); ctx.stroke(); }
@@ -2895,7 +2930,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     return res;
   }
   const hov = (i) => (S.foco && S.hk > 0 && S.foco.has(i) ? S.hk : 0);   // 0..1: cuánto está señalado este curso con el hover
-  const hoverBoost = (i) => (S.foco && S.hk > 0 && S.foco.has(i) ? 1 + (S.focoTipo === 's' && S.capa === 'maestrias' ? 0.05 : 0.35) * S.hk : 1);   // lo señalado se enciende un tris más
+  const hoverBoost = (i) => (S.foco && S.hk > 0 && S.foco.has(i) ? 1 + (S.focoTipo === 's' && S.capa === 'maestrias' ? 0.05 : 0.2) * S.hk : 1);   // lo señalado se enciende un tris más
   const fHalo = (s) => (S.focoHalo && S.hk > 0 ? (S.focoHalo(s) ? 1 : 1 - apagado() * S.hk) : S.focoB && S.hk > 0 ? (s === S.focoB || (S.capa === 'maestrias' && s.g.esc && !S.focoB.g.esc) ? 1 : 1 - apagado() * S.hk) : 1);   // usa S.focoB (no hoverB) para que también se apague/encienda con transición al salir
   const enCombinacion = (i) => !!(S.ruta && S.sel == null && S.ruta.set.has(i));
   const luz = (i) => (S.ruta && S.sel == null
@@ -2983,7 +3018,7 @@ S.modelo.doctorados.length && ['doctorado', 'El doctorado sale de su maestría']
     const rProg = R * 0.36 * S.escala, rBloque = R * 0.15 * S.escala, rEsc = R * 0.5 * S.escala;
     // con zoom los resplandores se agrandan y se suman unos con otros: la intensidad baja para que no se queme la imagen
     const kz = 1 / (1 + 0.8 * Math.max(0, S.zoom - 1));
-    const aProg = (claro ? 0.2 : 0.13) * kz, aBloque = (claro ? 0.24 : 0.17) * kz, aEsc = (claro ? 0.08 : 0.06) * kz;
+    const aProg = (claro ? 0.16 : 0.1) * kz, aBloque = (claro ? 0.2 : 0.13) * kz, aEsc = (claro ? 0.08 : 0.06) * kz;
     for (let i = 0; i < n; i++) {
       const c = M.cursos[i], p = S.sp[i];
       if (c.escuela) {
